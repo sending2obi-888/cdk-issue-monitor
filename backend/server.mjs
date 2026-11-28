@@ -211,6 +211,7 @@ const server = http.createServer(async (req, res) => {
       const status = await getAuthAndSyncStatus();
       sendJson(res, 200, {
         ok: true,
+        app: 'cdk-issue-monitor',
         ...status,
         issues: status.signedIn ? listAllIssues() : [],
       });

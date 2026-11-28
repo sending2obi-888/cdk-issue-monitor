@@ -1928,38 +1928,228 @@ function readFileAsBase64(file) {
   });
 }
 
-// Google Apps Script transparent fetch adapter (when running on script.google.com)
-const __isAppsScript = typeof google !== 'undefined' && google.script && google.script.run;
-function callGas_(fnName, ...args) {
-  return new Promise((resolve, reject) => {
-    google.script.run
-      .withSuccessHandler(resolve)
-      .withFailureHandler((err) => reject(new Error(err?.message || String(err))))
-      [fnName](...args);
-  });
+const DEFAULT_SHEET_URL =
+  'https://docs.google.com/spreadsheets/d/18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME/edit';
+const LOCAL_STORAGE_KEY = 'cdk_issue_monitor_standalone_v1';
+const syncChannel =
+  typeof BroadcastChannel !== 'undefined'
+    ? new BroadcastChannel('cdk_issue_monitor_sync')
+    : null;
+
+let resolvedApiBase = null; // '' | 'http://localhost:8080' | 'standalone'
+
+function readStandaloneStore() {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {
+    signedIn: false,
+    user: {
+      email: 'sending2obi@gmail.com',
+      displayName: 'Obi Onyeador',
+      photoUrl: '',
+    },
+    spreadsheetUrl: DEFAULT_SHEET_URL,
+    spreadsheetId: '18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME',
+    nextIssueNumber: 1001,
+    lastSyncedAt: null,
+    issues: [],
+  };
+}
+
+function writeStandaloneStore(store) {
+  store.lastSyncedAt = new Date().toISOString();
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(store));
+    syncChannel?.postMessage({ type: 'updated' });
+  } catch {}
+}
+
+async function resolveBackendBase() {
+  if (resolvedApiBase !== null) return resolvedApiBase;
+  const candidates = ['', 'http://localhost:8090', 'http://localhost:8080'];
+  for (const base of candidates) {
+    try {
+      const res = await fetch(`${base}/api/auth/status`, {
+        signal: AbortSignal.timeout(1800),
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = await res.json();
+        if (data && data.app === 'cdk-issue-monitor') {
+          resolvedApiBase = base;
+          return base;
+        }
+      }
+    } catch {}
+  }
+  resolvedApiBase = 'standalone';
+  return 'standalone';
+}
+
+function handleStandaloneApi(url, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  const body = options.body ? JSON.parse(options.body) : {};
+  const store = readStandaloneStore();
+
+  if (url === '/api/auth/status') {
+    return { ok: true, ...store, issues: store.signedIn ? store.issues : [] };
+  }
+  if (url === '/api/auth/google-sso') {
+    store.signedIn = true;
+    writeStandaloneStore(store);
+    return { ok: true, ...store };
+  }
+  if (url === '/api/auth/signout') {
+    store.signedIn = false;
+    writeStandaloneStore(store);
+    return { ok: true, signedIn: false };
+  }
+  if (url === '/api/sync') {
+    writeStandaloneStore(store);
+    return { ok: true, ...store, syncedAt: store.lastSyncedAt };
+  }
+  if (url === '/api/issues' && method === 'POST') {
+    const now = new Date().toISOString();
+    const num = Number(store.nextIssueNumber || 1001);
+    store.nextIssueNumber = num + 1;
+    const attachments = (body.files || []).map((f) => ({
+      id: crypto.randomUUID(),
+      name: f.name,
+      mimeType: f.mimeType || 'application/octet-stream',
+      size: Math.round(((f.base64 || '').length * 3) / 4),
+      driveFileId: '',
+      dataUrl: `data:${f.mimeType || 'application/octet-stream'};base64,${f.base64}`,
+      webViewLink: store.spreadsheetUrl,
+      uploadedAt: now,
+    }));
+    const created = {
+      id: crypto.randomUUID(),
+      issueCode: `CDK-${num}`,
+      issueNumber: num,
+      platform: body.platform === 'Mobile App' ? 'Mobile App' : 'Website',
+      description: String(body.description || '').trim(),
+      evidenceLink: String(body.evidenceLink || '').trim(),
+      status: 'Open',
+      attachments,
+      notes: [],
+      createdByEmail: store.user?.email || 'Google User',
+      createdByName: store.user?.displayName || 'Google User',
+      createdAt: now,
+      updatedAt: now,
+      statusUpdatedAt: now,
+    };
+    store.issues.unshift(created);
+    writeStandaloneStore(store);
+    return { ok: true, issue: created, ...store, syncedAt: store.lastSyncedAt };
+  }
+
+  const statusMatch = url.match(/^\/api\/issues\/([^/]+)\/status$/);
+  if (statusMatch) {
+    const id = decodeURIComponent(statusMatch[1]);
+    const target = store.issues.find((i) => i.id === id);
+    if (!target) throw new Error('Issue not found.');
+    target.status = body.status;
+    target.updatedAt = new Date().toISOString();
+    target.statusUpdatedAt = target.updatedAt;
+    writeStandaloneStore(store);
+    return { ok: true, issue: target, ...store, syncedAt: store.lastSyncedAt };
+  }
+
+  const notesMatch = url.match(/^\/api\/issues\/([^/]+)\/notes$/);
+  if (notesMatch) {
+    const id = decodeURIComponent(notesMatch[1]);
+    const target = store.issues.find((i) => i.id === id);
+    if (!target) throw new Error('Issue not found.');
+    const now = new Date().toISOString();
+    target.notes = target.notes || [];
+    target.notes.push({
+      id: crypto.randomUUID(),
+      text: String(body.text || '').trim(),
+      authorEmail: store.user?.email || 'Google User',
+      authorName: store.user?.displayName || 'Google User',
+      createdAt: now,
+    });
+    target.updatedAt = now;
+    writeStandaloneStore(store);
+    return { ok: true, issue: target, ...store, syncedAt: store.lastSyncedAt };
+  }
+
+  const attMatch = url.match(/^\/api\/issues\/([^/]+)\/attachments$/);
+  if (attMatch) {
+    const id = decodeURIComponent(attMatch[1]);
+    const target = store.issues.find((i) => i.id === id);
+    if (!target) throw new Error('Issue not found.');
+    const now = new Date().toISOString();
+    const added = (body.files || []).map((f) => ({
+      id: crypto.randomUUID(),
+      name: f.name,
+      mimeType: f.mimeType || 'application/octet-stream',
+      size: Math.round(((f.base64 || '').length * 3) / 4),
+      driveFileId: '',
+      dataUrl: `data:${f.mimeType || 'application/octet-stream'};base64,${f.base64}`,
+      webViewLink: store.spreadsheetUrl,
+      uploadedAt: now,
+    }));
+    target.attachments = [...(target.attachments || []), ...added];
+    target.updatedAt = now;
+    writeStandaloneStore(store);
+    return { ok: true, issue: target, ...store, syncedAt: store.lastSyncedAt };
+  }
+
+  return { ok: true, ...store };
 }
 
 async function apiJson(url, options = {}) {
-  if (__isAppsScript) {
+  if (typeof google !== 'undefined' && google.script && google.script.run) {
     const method = (options.method || 'GET').toUpperCase();
     const body = options.body ? JSON.parse(options.body) : {};
-    if (url === '/api/auth/status' || url === '/api/auth/google-sso' || url === '/api/sync') {
-      return callGas_('gasSyncAll');
+    const callGas = (fn, ...args) =>
+      new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler((e) => reject(new Error(e?.message || String(e))))[fn](
+            ...args
+          );
+      });
+    if (
+      url === '/api/auth/status' ||
+      url === '/api/auth/google-sso' ||
+      url === '/api/sync'
+    ) {
+      return callGas('gasSyncAll');
     }
     if (url === '/api/issues' && method === 'POST') {
-      return callGas_('gasCreateIssue', body);
+      return callGas('gasCreateIssue', body);
     }
-    const statusMatch = url.match(/^\/api\/issues\/([^/]+)\/status$/);
-    if (statusMatch) {
-      return callGas_('gasUpdateIssueStatus', decodeURIComponent(statusMatch[1]), body.status);
+    const statusM = url.match(/^\/api\/issues\/([^/]+)\/status$/);
+    if (statusM) {
+      return callGas(
+        'gasUpdateIssueStatus',
+        decodeURIComponent(statusM[1]),
+        body.status
+      );
     }
-    const notesMatch = url.match(/^\/api\/issues\/([^/]+)\/notes$/);
-    if (notesMatch) {
-      return callGas_('gasAddIssueNote', decodeURIComponent(notesMatch[1]), body.text);
+    const notesM = url.match(/^\/api\/issues\/([^/]+)\/notes$/);
+    if (notesM) {
+      return callGas('gasAddIssueNote', decodeURIComponent(notesM[1]), body.text);
     }
   }
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+
+  const base = await resolveBackendBase();
+  if (base === 'standalone') {
+    return handleStandaloneApi(url, options);
+  }
+
+  const res = await fetch(`${base}${url}`, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
     ...options,
   });
   const data = await res.json().catch(() => ({}));
@@ -1967,6 +2157,14 @@ async function apiJson(url, options = {}) {
     throw new Error(data.error || data.reason || `Request failed (${res.status})`);
   }
   return data;
+}
+
+if (syncChannel) {
+  syncChannel.onmessage = () => {
+    if (resolvedApiBase === 'standalone') {
+      applyServerState(readStandaloneStore());
+    }
+  };
 }
 
 // ============================================================================
@@ -2523,9 +2721,13 @@ function renderIssueDetail(issue) {
   const attachments = Array.isArray(issue.attachments) ? issue.attachments : [];
   const attachmentsCardsHtml = attachments
     .map((att) => {
-      const localPreviewUrl = att.driveFileId
-        ? `/api/attachments/${encodeURIComponent(att.driveFileId)}`
-        : '';
+      const basePrefix =
+        resolvedApiBase && resolvedApiBase !== 'standalone' ? resolvedApiBase : '';
+      const localPreviewUrl =
+        att.dataUrl ||
+        (att.driveFileId
+          ? `${basePrefix}/api/attachments/${encodeURIComponent(att.driveFileId)}`
+          : '');
       const driveLink =
         att.webViewLink ||
         (att.driveFileId
