@@ -1,0 +1,1043 @@
+const STATUS_OPTIONS = ['Open', 'In Progress', 'Unresolved', 'Resolved'];
+
+const state = {
+  signedIn: false,
+  user: null,
+  spreadsheetUrl: '',
+  spreadsheetId: '',
+  lastSyncedAt: null,
+  syncing: false,
+  activePage: 'report', // 'report' | 'issues'
+  issues: [],
+  selectedIssueId: null,
+  mobileDetailOpen: false,
+  searchQuery: '',
+  platformFilter: 'All',
+  statusFilter: 'All',
+  stagedFiles: [], // { id, name, mimeType, size, base64, previewUrl }
+};
+
+let lastAutoSyncMs = 0;
+
+// ============================================================================
+// DOM References
+// ============================================================================
+const els = {
+  navReportTab: document.getElementById('nav-report-tab'),
+  navIssuesTab: document.getElementById('nav-issues-tab'),
+  navIssuesCount: document.getElementById('nav-issues-count'),
+  syncStatusPill: document.getElementById('sync-status-pill'),
+  syncStatusText: document.getElementById('sync-status-text'),
+  manualSyncBtn: document.getElementById('manual-sync-btn'),
+  openSheetBtn: document.getElementById('open-google-sheet-btn'),
+  headerSigninBtn: document.getElementById('header-google-signin-btn'),
+  gateSigninBtn: document.getElementById('gate-google-signin-btn'),
+  userChip: document.getElementById('signed-in-user-chip'),
+  userAvatarImg: document.getElementById('user-avatar-img'),
+  userAvatarFallback: document.getElementById('user-avatar-fallback'),
+  userEmailLabel: document.getElementById('user-email-label'),
+  signoutBtn: document.getElementById('signout-btn'),
+
+  ssoGateSection: document.getElementById('sso-gate-section'),
+  authenticatedWorkspace: document.getElementById('authenticated-workspace'),
+  pageReport: document.getElementById('page-report-issue'),
+  pageSearch: document.getElementById('page-search-issues'),
+
+  reportForm: document.getElementById('report-issue-form'),
+  platformCardWebsite: document.getElementById('platform-card-website'),
+  platformCardMobile: document.getElementById('platform-card-mobile'),
+  platformRadioWebsite: document.getElementById('platform-radio-website'),
+  platformRadioMobile: document.getElementById('platform-radio-mobile'),
+  descriptionInput: document.getElementById('issue-description-input'),
+  evidenceLinkInput: document.getElementById('issue-evidence-link-input'),
+  uploadDropzone: document.getElementById('upload-dropzone'),
+  filesInput: document.getElementById('issue-files-input'),
+  uploadFilesBtn: document.getElementById('upload-files-btn'),
+  stagedFilesContainer: document.getElementById('staged-files-container'),
+  submitIssueBtn: document.getElementById('submit-issue-btn'),
+
+  searchInput: document.getElementById('search-issues-input'),
+  platformFilterSelect: document.getElementById('filter-platform-select'),
+  statusFilterBar: document.getElementById('status-filter-bar'),
+  countAll: document.getElementById('count-all'),
+  countOpen: document.getElementById('count-open'),
+  countProgress: document.getElementById('count-progress'),
+  countUnresolved: document.getElementById('count-unresolved'),
+  countResolved: document.getElementById('count-resolved'),
+
+  emptyState: document.getElementById('issues-empty-state'),
+  emptyStateTitle: document.getElementById('empty-state-title'),
+  emptyStateSubtitle: document.getElementById('empty-state-subtitle'),
+  issuesWorkspace: document.getElementById('issues-workspace'),
+  issuesListPane: document.getElementById('issues-list-pane'),
+  issueDetailPane: document.getElementById('issue-detail-pane'),
+  issueDetailContent: document.getElementById('issue-detail-content'),
+  mobileBackBtn: document.getElementById('mobile-back-to-list-btn'),
+
+  lightbox: document.getElementById('image-lightbox'),
+  lightboxImg: document.getElementById('lightbox-img'),
+  lightboxFilename: document.getElementById('lightbox-filename'),
+  lightboxDriveLink: document.getElementById('lightbox-drive-link'),
+  lightboxCloseBtn: document.getElementById('lightbox-close-btn'),
+  toastContainer: document.getElementById('toast-container'),
+};
+
+// ============================================================================
+// Utilities
+// ============================================================================
+function escapeHtml(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatBytes(bytes = 0) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function formatRelativeTime(iso) {
+  if (!iso) return 'Just now';
+  const diffSec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (diffSec < 15) return 'Just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return formatDateTime(iso);
+}
+
+function isImageMime(mime = '', name = '') {
+  if (String(mime).toLowerCase().startsWith('image/')) return true;
+  return /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(String(name));
+}
+
+function showToast(message, actionLabel = '', onAction = null) {
+  const item = document.createElement('div');
+  item.className = 'toast';
+  const textSpan = document.createElement('span');
+  textSpan.textContent = message;
+  item.appendChild(textSpan);
+
+  if (actionLabel && typeof onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action-btn';
+    btn.textContent = actionLabel;
+    btn.addEventListener('click', () => {
+      onAction();
+      item.remove();
+    });
+    item.appendChild(btn);
+  }
+
+  els.toastContainer.appendChild(item);
+  setTimeout(() => {
+    item.remove();
+  }, 4800);
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',').pop() : dataUrl;
+      resolve({ dataUrl, base64 });
+    };
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function apiJson(url, options = {}) {
+  const res = await fetch(url, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || data.reason || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+// ============================================================================
+// Sync & Auth Lifecycle
+// ============================================================================
+function applyServerState(data) {
+  if (typeof data.signedIn === 'boolean') {
+    state.signedIn = data.signedIn;
+  }
+  if (data.user !== undefined) {
+    state.user = data.user;
+  }
+  if (data.spreadsheetUrl) {
+    state.spreadsheetUrl = data.spreadsheetUrl;
+  }
+  if (data.spreadsheetId) {
+    state.spreadsheetId = data.spreadsheetId;
+  }
+  if (data.lastSyncedAt || data.syncedAt) {
+    state.lastSyncedAt = data.syncedAt || data.lastSyncedAt;
+  }
+  if (Array.isArray(data.issues)) {
+    state.issues = data.issues;
+    if (
+      state.selectedIssueId &&
+      !state.issues.some((it) => it.id === state.selectedIssueId)
+    ) {
+      state.selectedIssueId = state.issues[0]?.id || null;
+    } else if (!state.selectedIssueId && state.issues.length > 0) {
+      state.selectedIssueId = state.issues[0].id;
+    }
+  }
+  renderAll();
+}
+
+function setSyncIndicator(mode, label) {
+  els.syncStatusPill.classList.remove('hidden', 'syncing', 'error');
+  if (mode === 'syncing') els.syncStatusPill.classList.add('syncing');
+  if (mode === 'error') els.syncStatusPill.classList.add('error');
+  els.syncStatusText.textContent = label;
+}
+
+async function syncOnAppOpenOrResume(force = false) {
+  const now = Date.now();
+  if (!force && now - lastAutoSyncMs < 2500) return;
+  lastAutoSyncMs = now;
+
+  try {
+    const statusData = await fetch('/api/auth/status').then((r) => r.json());
+    applyServerState(statusData);
+
+    if (!statusData.signedIn) {
+      return;
+    }
+
+    state.syncing = true;
+    setSyncIndicator('syncing', 'Syncing with Google Drive…');
+    const syncData = await apiJson('/api/sync', { method: 'POST', body: '{}' });
+    state.syncing = false;
+    applyServerState(syncData);
+    setSyncIndicator(
+      'ok',
+      `Synced • ${formatRelativeTime(state.lastSyncedAt || new Date().toISOString())}`
+    );
+  } catch (err) {
+    state.syncing = false;
+    if (state.signedIn) {
+      setSyncIndicator('error', 'Sync retry needed');
+    }
+    console.warn('[AutoSync]', err.message);
+  }
+}
+
+async function handleGoogleSignIn() {
+  try {
+    els.headerSigninBtn.disabled = true;
+    els.gateSigninBtn.disabled = true;
+    els.gateSigninBtn.querySelector('span').textContent =
+      'Signing in & preparing Google Sheet…';
+
+    const data = await apiJson('/api/auth/google-sso', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+
+    applyServerState(data);
+    setSyncIndicator('ok', 'Synced with Google Drive & Sheet');
+    showToast(
+      `Signed in as ${data.user?.email || 'Google User'}. Spreadsheet ready in Google Drive!`
+    );
+  } catch (err) {
+    showToast(err.message || 'Google Sign-In could not complete.');
+  } finally {
+    els.headerSigninBtn.disabled = false;
+    els.gateSigninBtn.disabled = false;
+    els.gateSigninBtn.querySelector('span').textContent =
+      'Continue with Google Single Sign-On';
+  }
+}
+
+async function handleSignOut() {
+  try {
+    await apiJson('/api/auth/signout', { method: 'POST', body: '{}' });
+    state.signedIn = false;
+    state.user = null;
+    state.issues = [];
+    state.selectedIssueId = null;
+    renderAll();
+    showToast('Signed out.');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+// ============================================================================
+// Page 1: Staged Uploads & Issue Submission
+// ============================================================================
+async function stageSelectedFiles(fileList) {
+  const files = Array.from(fileList || []);
+  for (const file of files) {
+    if (file.size > 25 * 1024 * 1024) {
+      showToast(`${file.name} exceeds 25 MB per-file limit.`);
+      continue;
+    }
+    try {
+      const { dataUrl, base64 } = await readFileAsBase64(file);
+      state.stagedFiles.push({
+        id: crypto.randomUUID(),
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        size: file.size,
+        base64,
+        previewUrl: isImageMime(file.type, file.name) ? dataUrl : '',
+      });
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+  renderStagedFiles();
+}
+
+function renderStagedFiles() {
+  if (state.stagedFiles.length === 0) {
+    els.stagedFilesContainer.classList.add('hidden');
+    els.stagedFilesContainer.innerHTML = '';
+    return;
+  }
+
+  els.stagedFilesContainer.classList.remove('hidden');
+  els.stagedFilesContainer.innerHTML = state.stagedFiles
+    .map((f) => {
+      const ext = (f.name.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
+      const thumbHtml = f.previewUrl
+        ? `<img src="${f.previewUrl}" alt="${escapeHtml(f.name)}" class="staged-thumb" />`
+        : `<div class="staged-thumb">${escapeHtml(ext)}</div>`;
+
+      return `
+        <div class="staged-file-card">
+          ${thumbHtml}
+          <div class="staged-file-meta">
+            <div class="staged-file-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
+            <div class="staged-file-size">${formatBytes(f.size)}</div>
+          </div>
+          <button type="button" class="remove-file-btn" data-remove-staged="${escapeHtml(f.id)}" aria-label="Remove ${escapeHtml(f.name)}">
+            ✕
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+async function handleReportIssueSubmit(e) {
+  e.preventDefault();
+  const platform = els.platformRadioMobile.checked ? 'Mobile App' : 'Website';
+  const description = els.descriptionInput.value.trim();
+  const evidenceLink = els.evidenceLinkInput.value.trim();
+
+  if (!description) {
+    els.descriptionInput.focus();
+    showToast('Please enter a description of the issue.');
+    return;
+  }
+
+  if (evidenceLink && !/^https?:\/\//i.test(evidenceLink)) {
+    els.evidenceLinkInput.focus();
+    showToast('Evidence link should start with http:// or https://');
+    return;
+  }
+
+  try {
+    els.submitIssueBtn.disabled = true;
+    els.submitIssueBtn.querySelector('span').textContent =
+      state.stagedFiles.length > 0
+        ? 'Uploading to Google Drive & Saving…'
+        : 'Saving to Google Drive…';
+    setSyncIndicator('syncing', 'Saving to Google Drive & Sheet…');
+
+    const payload = {
+      platform,
+      description,
+      evidenceLink,
+      files: state.stagedFiles.map((f) => ({
+        name: f.name,
+        mimeType: f.mimeType,
+        base64: f.base64,
+      })),
+    };
+
+    const res = await apiJson('/api/issues', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+
+    // Reset form cleanly
+    els.descriptionInput.value = '';
+    els.evidenceLinkInput.value = '';
+    els.platformRadioWebsite.checked = true;
+    updatePlatformCardSelection();
+    state.stagedFiles = [];
+    els.filesInput.value = '';
+    renderStagedFiles();
+
+    state.selectedIssueId = res.issue?.id || state.selectedIssueId;
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+
+    showToast(
+      `${res.issue?.issueCode || 'Issue'} saved to Google Drive & Spreadsheet!`,
+      'View Issue',
+      () => {
+        state.selectedIssueId = res.issue?.id;
+        state.mobileDetailOpen = true;
+        switchPage('issues');
+      }
+    );
+  } catch (err) {
+    setSyncIndicator('error', 'Save error');
+    showToast(err.message || 'Failed to save issue.');
+  } finally {
+    els.submitIssueBtn.disabled = false;
+    els.submitIssueBtn.querySelector('span').textContent = 'Submit Issue';
+  }
+}
+
+// ============================================================================
+// Page 2: Status Updates, Auto-Syncing Notes & Additional File Uploads
+// ============================================================================
+async function handleStatusChange(issueId, newStatus) {
+  const target = state.issues.find((i) => i.id === issueId);
+  if (!target || target.status === newStatus) return;
+
+  const prevStatus = target.status;
+  target.status = newStatus;
+  target.updatedAt = new Date().toISOString();
+  renderIssuesPage();
+  setSyncIndicator('syncing', 'Syncing status to Drive & Sheet…');
+
+  try {
+    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: newStatus }),
+    });
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast(`${target.issueCode} marked ${newStatus}`);
+  } catch (err) {
+    target.status = prevStatus;
+    renderIssuesPage();
+    setSyncIndicator('error', 'Sync error');
+    showToast(err.message);
+  }
+}
+
+async function handleAddNote(issueId, noteInputEl, submitBtnEl) {
+  const text = noteInputEl.value.trim();
+  if (!text) {
+    noteInputEl.focus();
+    return;
+  }
+
+  try {
+    submitBtnEl.disabled = true;
+    submitBtnEl.textContent = 'Saving & Syncing…';
+    setSyncIndicator('syncing', 'Syncing note to Drive & Sheet…');
+
+    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast('Note added and synced to Google Drive & Sheet.');
+  } catch (err) {
+    submitBtnEl.disabled = false;
+    submitBtnEl.textContent = 'Add Note';
+    setSyncIndicator('error', 'Sync error');
+    showToast(err.message);
+  }
+}
+
+async function handleAdditionalFilesOnIssue(issueId, fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  try {
+    setSyncIndicator('syncing', 'Uploading attachment to Google Drive…');
+    const encoded = [];
+    for (const file of files) {
+      const { base64 } = await readFileAsBase64(file);
+      encoded.push({
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        base64,
+      });
+    }
+    const res = await apiJson(
+      `/api/issues/${encodeURIComponent(issueId)}/attachments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ files: encoded }),
+      }
+    );
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast('Uploaded to Google Drive & updated Google Sheet.');
+  } catch (err) {
+    setSyncIndicator('error', 'Upload error');
+    showToast(err.message);
+  }
+}
+
+// ============================================================================
+// Rendering
+// ============================================================================
+function switchPage(page) {
+  state.activePage = page === 'issues' ? 'issues' : 'report';
+  renderAll();
+}
+
+function updatePlatformCardSelection() {
+  const isMobile = els.platformRadioMobile.checked;
+  els.platformCardWebsite.classList.toggle('selected', !isMobile);
+  els.platformCardMobile.classList.toggle('selected', isMobile);
+}
+
+function getFilteredIssues() {
+  const q = state.searchQuery.trim().toLowerCase();
+  return state.issues.filter((issue) => {
+    if (state.platformFilter !== 'All' && issue.platform !== state.platformFilter) {
+      return false;
+    }
+    if (state.statusFilter !== 'All' && issue.status !== state.statusFilter) {
+      return false;
+    }
+    if (q) {
+      const notesStr = (issue.notes || [])
+        .map((n) => `${n.text} ${n.authorName} ${n.authorEmail}`)
+        .join(' ');
+      const attStr = (issue.attachments || []).map((a) => a.name).join(' ');
+      const haystack = [
+        issue.issueCode,
+        issue.platform,
+        issue.status,
+        issue.description,
+        issue.evidenceLink,
+        issue.createdByEmail,
+        notesStr,
+        attStr,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderHeaderAndGate() {
+  els.navIssuesCount.textContent = String(state.issues.length);
+
+  els.navReportTab.classList.toggle('active', state.activePage === 'report');
+  els.navReportTab.setAttribute('aria-selected', String(state.activePage === 'report'));
+  els.navIssuesTab.classList.toggle('active', state.activePage === 'issues');
+  els.navIssuesTab.setAttribute('aria-selected', String(state.activePage === 'issues'));
+
+  if (!state.signedIn) {
+    els.headerSigninBtn.classList.remove('hidden');
+    els.userChip.classList.add('hidden');
+    els.openSheetBtn.classList.add('hidden');
+    els.manualSyncBtn.classList.add('hidden');
+    els.syncStatusPill.classList.add('hidden');
+    els.ssoGateSection.classList.remove('hidden');
+    els.authenticatedWorkspace.classList.add('hidden');
+    return;
+  }
+
+  els.headerSigninBtn.classList.add('hidden');
+  els.userChip.classList.remove('hidden');
+  els.manualSyncBtn.classList.remove('hidden');
+  els.syncStatusPill.classList.remove('hidden');
+  els.ssoGateSection.classList.add('hidden');
+  els.authenticatedWorkspace.classList.remove('hidden');
+
+  const email = state.user?.email || state.user?.displayName || 'Google User';
+  els.userEmailLabel.textContent = email;
+  const initial = (state.user?.displayName || email || 'G').trim().charAt(0).toUpperCase();
+  els.userAvatarFallback.textContent = initial;
+
+  if (state.user?.photoUrl) {
+    els.userAvatarImg.src = state.user.photoUrl;
+    els.userAvatarImg.classList.remove('hidden');
+    els.userAvatarFallback.classList.add('hidden');
+  } else {
+    els.userAvatarImg.classList.add('hidden');
+    els.userAvatarFallback.classList.remove('hidden');
+  }
+
+  if (state.spreadsheetUrl) {
+    els.openSheetBtn.href = state.spreadsheetUrl;
+    els.openSheetBtn.classList.remove('hidden');
+  } else {
+    els.openSheetBtn.classList.add('hidden');
+  }
+
+  els.pageReport.classList.toggle('hidden', state.activePage !== 'report');
+  els.pageSearch.classList.toggle('hidden', state.activePage !== 'issues');
+}
+
+function renderIssuesPage() {
+  // Counts across current platform filter
+  const platformScoped = state.issues.filter(
+    (i) => state.platformFilter === 'All' || i.platform === state.platformFilter
+  );
+  els.countAll.textContent = String(platformScoped.length);
+  els.countOpen.textContent = String(
+    platformScoped.filter((i) => i.status === 'Open').length
+  );
+  els.countProgress.textContent = String(
+    platformScoped.filter((i) => i.status === 'In Progress').length
+  );
+  els.countUnresolved.textContent = String(
+    platformScoped.filter((i) => i.status === 'Unresolved').length
+  );
+  els.countResolved.textContent = String(
+    platformScoped.filter((i) => i.status === 'Resolved').length
+  );
+
+  els.statusFilterBar.querySelectorAll('.filter-chip').forEach((chip) => {
+    chip.classList.toggle(
+      'active',
+      chip.getAttribute('data-filter-status') === state.statusFilter
+    );
+  });
+
+  const filtered = getFilteredIssues();
+
+  if (filtered.length === 0) {
+    els.emptyState.classList.remove('hidden');
+    els.issuesWorkspace.classList.add('hidden');
+    if (state.issues.length === 0) {
+      els.emptyStateTitle.textContent = 'No CDK issues logged yet';
+      els.emptyStateSubtitle.textContent =
+        'Use the Report Issue tab to log your first CDK Website or Mobile App issue.';
+    } else {
+      els.emptyStateTitle.textContent = 'No matching issues found';
+      els.emptyStateSubtitle.textContent =
+        'Try adjusting your search keywords, platform filter, or status filter.';
+    }
+    return;
+  }
+
+  els.emptyState.classList.add('hidden');
+  els.issuesWorkspace.classList.remove('hidden');
+  els.issuesWorkspace.classList.toggle('mobile-detail-open', state.mobileDetailOpen);
+
+  if (!filtered.some((i) => i.id === state.selectedIssueId)) {
+    state.selectedIssueId = filtered[0].id;
+  }
+
+  els.issuesListPane.innerHTML = filtered
+    .map((issue) => {
+      const isSelected = issue.id === state.selectedIssueId;
+      const notesLen = (issue.notes || []).length;
+      const attsLen = (issue.attachments || []).length;
+      return `
+        <button
+          type="button"
+          class="issue-list-card ${isSelected ? 'selected' : ''}"
+          data-select-issue="${escapeHtml(issue.id)}"
+        >
+          <div class="issue-card-top">
+            <div class="issue-code-group">
+              <span class="issue-code">${escapeHtml(issue.issueCode)}</span>
+              <span class="platform-tag">${escapeHtml(issue.platform)}</span>
+            </div>
+            <span class="status-badge" data-status="${escapeHtml(issue.status)}">${escapeHtml(issue.status)}</span>
+          </div>
+          <p class="issue-card-desc">${escapeHtml(issue.description)}</p>
+          <div class="issue-card-meta">
+            <span>${escapeHtml(formatRelativeTime(issue.updatedAt || issue.createdAt))}</span>
+            <span class="issue-card-counts">
+              ${attsLen > 0 ? `<span>📎 ${attsLen}</span>` : ''}
+              <span>💬 ${notesLen} ${notesLen === 1 ? 'note' : 'notes'}</span>
+            </span>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+
+  const selected =
+    filtered.find((i) => i.id === state.selectedIssueId) || filtered[0];
+  renderIssueDetail(selected);
+}
+
+function renderIssueDetail(issue) {
+  if (!issue) {
+    els.issueDetailContent.innerHTML = '';
+    return;
+  }
+
+  const statusButtonsHtml = STATUS_OPTIONS.map((st) => {
+    const active = issue.status === st ? 'active' : '';
+    return `
+      <button
+        type="button"
+        class="status-action-btn ${active}"
+        data-status="${escapeHtml(st)}"
+        data-change-status="${escapeHtml(st)}"
+      >
+        <span class="dot"></span>
+        <span>${escapeHtml(st)}</span>
+      </button>
+    `;
+  }).join('');
+
+  const evidenceHtml = issue.evidenceLink
+    ? `
+      <div class="detail-section">
+        <h3 class="detail-section-title">Evidence Link</h3>
+        <a
+          href="${escapeHtml(issue.evidenceLink)}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="evidence-link-box"
+        >
+          <span>🔗 ${escapeHtml(issue.evidenceLink)}</span>
+        </a>
+      </div>
+    `
+    : '';
+
+  const attachments = Array.isArray(issue.attachments) ? issue.attachments : [];
+  const attachmentsCardsHtml = attachments
+    .map((att) => {
+      const localPreviewUrl = att.driveFileId
+        ? `/api/attachments/${encodeURIComponent(att.driveFileId)}`
+        : '';
+      const driveLink =
+        att.webViewLink ||
+        (att.driveFileId
+          ? `https://drive.google.com/file/d/${encodeURIComponent(att.driveFileId)}/view`
+          : '#');
+      const isImg = isImageMime(att.mimeType, att.name);
+      const ext = (att.name.split('.').pop() || 'DOC').toUpperCase().slice(0, 5);
+
+      const previewInner =
+        isImg && localPreviewUrl
+          ? `<img src="${escapeHtml(localPreviewUrl)}" alt="${escapeHtml(att.name)}" loading="lazy" />`
+          : `<span class="attachment-doc-badge">${escapeHtml(ext)}</span>`;
+
+      return `
+        <div class="attachment-card">
+          <div
+            class="attachment-preview"
+            data-preview-url="${escapeHtml(isImg ? localPreviewUrl : driveLink)}"
+            data-preview-is-img="${isImg ? '1' : '0'}"
+            data-preview-name="${escapeHtml(att.name)}"
+            data-preview-drive="${escapeHtml(driveLink)}"
+          >
+            ${previewInner}
+          </div>
+          <div class="attachment-footer">
+            <div class="attachment-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</div>
+            <a href="${escapeHtml(driveLink)}" target="_blank" rel="noopener noreferrer" class="attachment-drive-link">
+              Open in Google Drive ↗
+            </a>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const notes = Array.isArray(issue.notes) ? issue.notes : [];
+  const notesListHtml =
+    notes.length === 0
+      ? `<p style="margin: 0 0 12px; font-size: 0.86rem; color: var(--ink-muted);">No notes yet. Add a note below — it will sync automatically to Google Drive and your Google Spreadsheet.</p>`
+      : `
+        <div class="notes-list">
+          ${notes
+            .map(
+              (n) => `
+            <div class="note-item">
+              <div class="note-meta">
+                <span class="note-author">${escapeHtml(n.authorName || n.authorEmail || 'User')}</span>
+                <span>${escapeHtml(formatDateTime(n.createdAt))}</span>
+              </div>
+              <p class="note-text">${escapeHtml(n.text)}</p>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `;
+
+  els.issueDetailContent.innerHTML = `
+    <div class="detail-header">
+      <div>
+        <div class="detail-id-row">
+          <span class="detail-code">${escapeHtml(issue.issueCode)}</span>
+          <span class="platform-tag">CDK ${escapeHtml(issue.platform)}</span>
+          <span class="status-badge" data-status="${escapeHtml(issue.status)}">${escapeHtml(issue.status)}</span>
+        </div>
+        <div class="detail-timestamps">
+          Reported ${escapeHtml(formatDateTime(issue.createdAt))}
+          ${issue.createdByEmail ? ` by ${escapeHtml(issue.createdByEmail)}` : ''}
+        </div>
+      </div>
+
+      <div>
+        <input
+          type="file"
+          id="detail-extra-file-input"
+          class="hidden"
+          multiple
+          accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.log,.json,.har,.zip"
+        />
+        <button type="button" id="detail-upload-more-btn" class="secondary-btn">
+          + Attach File
+        </button>
+      </div>
+    </div>
+
+    <div class="detail-section">
+      <h3 class="detail-section-title">Update Issue Status</h3>
+      <div class="status-action-grid" role="group" aria-label="Mark Issue Status">
+        ${statusButtonsHtml}
+      </div>
+    </div>
+
+    <div class="detail-section">
+      <h3 class="detail-section-title">Issue Description</h3>
+      <p class="detail-description-box">${escapeHtml(issue.description)}</p>
+    </div>
+
+    ${evidenceHtml}
+
+    ${
+      attachments.length > 0
+        ? `
+      <div class="detail-section">
+        <h3 class="detail-section-title">Uploaded Images &amp; Documents (${attachments.length})</h3>
+        <div class="attachments-grid">
+          ${attachmentsCardsHtml}
+        </div>
+      </div>
+    `
+        : ''
+    }
+
+    <div class="detail-section">
+      <h3 class="detail-section-title">Issue Notes (${notes.length})</h3>
+      ${notesListHtml}
+      <div class="note-composer">
+        <textarea
+          id="detail-new-note-input"
+          class="textarea-input"
+          placeholder="Add a troubleshooting update, CDK support ticket number, or resolution note..."
+        ></textarea>
+        <div class="note-composer-actions">
+          <span style="font-size: 0.77rem; color: var(--ink-muted);">
+            Syncs automatically to Google Drive &amp; Google Sheets
+          </span>
+          <button type="button" id="detail-add-note-btn" class="primary-btn">
+            Add Note
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Wire detail interactive handlers
+  els.issueDetailContent
+    .querySelectorAll('[data-change-status]')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handleStatusChange(issue.id, btn.getAttribute('data-change-status'));
+      });
+    });
+
+  const noteInput = document.getElementById('detail-new-note-input');
+  const noteBtn = document.getElementById('detail-add-note-btn');
+  if (noteBtn && noteInput) {
+    noteBtn.addEventListener('click', () =>
+      handleAddNote(issue.id, noteInput, noteBtn)
+    );
+    noteInput.addEventListener('keydown', (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+        ev.preventDefault();
+        handleAddNote(issue.id, noteInput, noteBtn);
+      }
+    });
+  }
+
+  const extraFileBtn = document.getElementById('detail-upload-more-btn');
+  const extraFileInput = document.getElementById('detail-extra-file-input');
+  if (extraFileBtn && extraFileInput) {
+    extraFileBtn.addEventListener('click', () => extraFileInput.click());
+    extraFileInput.addEventListener('change', () => {
+      handleAdditionalFilesOnIssue(issue.id, extraFileInput.files);
+    });
+  }
+
+  els.issueDetailContent
+    .querySelectorAll('[data-preview-url]')
+    .forEach((card) => {
+      card.addEventListener('click', () => {
+        const isImg = card.getAttribute('data-preview-is-img') === '1';
+        const url = card.getAttribute('data-preview-url');
+        const name = card.getAttribute('data-preview-name');
+        const drive = card.getAttribute('data-preview-drive');
+        if (isImg && url) {
+          els.lightboxImg.src = url;
+          els.lightboxFilename.textContent = name || '';
+          els.lightboxDriveLink.href = drive || url;
+          els.lightbox.classList.remove('hidden');
+        } else if (drive && drive !== '#') {
+          window.open(drive, '_blank', 'noopener');
+        }
+      });
+    });
+}
+
+function renderAll() {
+  renderHeaderAndGate();
+  if (state.signedIn && state.activePage === 'issues') {
+    renderIssuesPage();
+  }
+}
+
+// ============================================================================
+// Event Listeners & Automatic App-Open Sync Hooks
+// ============================================================================
+els.navReportTab.addEventListener('click', () => switchPage('report'));
+els.navIssuesTab.addEventListener('click', () => switchPage('issues'));
+
+els.headerSigninBtn.addEventListener('click', handleGoogleSignIn);
+els.gateSigninBtn.addEventListener('click', handleGoogleSignIn);
+els.signoutBtn.addEventListener('click', handleSignOut);
+els.manualSyncBtn.addEventListener('click', () => syncOnAppOpenOrResume(true));
+
+els.platformRadioWebsite.addEventListener('change', updatePlatformCardSelection);
+els.platformRadioMobile.addEventListener('change', updatePlatformCardSelection);
+
+els.uploadFilesBtn.addEventListener('click', () => els.filesInput.click());
+els.filesInput.addEventListener('change', () => {
+  stageSelectedFiles(els.filesInput.files);
+  els.filesInput.value = '';
+});
+
+els.uploadDropzone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  els.uploadDropzone.classList.add('dragover');
+});
+els.uploadDropzone.addEventListener('dragleave', () => {
+  els.uploadDropzone.classList.remove('dragover');
+});
+els.uploadDropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  els.uploadDropzone.classList.remove('dragover');
+  if (e.dataTransfer?.files?.length) {
+    stageSelectedFiles(e.dataTransfer.files);
+  }
+});
+
+els.stagedFilesContainer.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-remove-staged]');
+  if (!btn) return;
+  const id = btn.getAttribute('data-remove-staged');
+  state.stagedFiles = state.stagedFiles.filter((f) => f.id !== id);
+  renderStagedFiles();
+});
+
+els.reportForm.addEventListener('submit', handleReportIssueSubmit);
+
+els.searchInput.addEventListener('input', () => {
+  state.searchQuery = els.searchInput.value;
+  renderIssuesPage();
+});
+
+els.platformFilterSelect.addEventListener('change', () => {
+  state.platformFilter = els.platformFilterSelect.value;
+  renderIssuesPage();
+});
+
+els.statusFilterBar.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-filter-status]');
+  if (!chip) return;
+  state.statusFilter = chip.getAttribute('data-filter-status') || 'All';
+  renderIssuesPage();
+});
+
+els.issuesListPane.addEventListener('click', (e) => {
+  const card = e.target.closest('[data-select-issue]');
+  if (!card) return;
+  state.selectedIssueId = card.getAttribute('data-select-issue');
+  state.mobileDetailOpen = true;
+  renderIssuesPage();
+});
+
+els.mobileBackBtn.addEventListener('click', () => {
+  state.mobileDetailOpen = false;
+  renderIssuesPage();
+});
+
+els.lightboxCloseBtn.addEventListener('click', () => {
+  els.lightbox.classList.add('hidden');
+  els.lightboxImg.src = '';
+});
+els.lightbox.addEventListener('click', (e) => {
+  if (e.target === els.lightbox) {
+    els.lightbox.classList.add('hidden');
+    els.lightboxImg.src = '';
+  }
+});
+
+// Automatic Multi-Device Sync on Every Open, Tab Focus, Page Show & Reconnect
+document.addEventListener('DOMContentLoaded', () => {
+  syncOnAppOpenOrResume(true);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    syncOnAppOpenOrResume(false);
+  }
+});
+
+window.addEventListener('focus', () => {
+  syncOnAppOpenOrResume(false);
+});
+
+window.addEventListener('pageshow', () => {
+  syncOnAppOpenOrResume(false);
+});
+
+window.addEventListener('online', () => {
+  syncOnAppOpenOrResume(true);
+});

@@ -1,0 +1,13 @@
+{
+  "name": "cdk-issue-monitor-backend",
+  "version": "1.0.0",
+  "description": "Zero-key Google SSO, Google Drive database & attachment storage, and automatic Google Sheets tracker sync for CDK Website & Mobile App issues",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

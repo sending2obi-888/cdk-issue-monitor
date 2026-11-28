@@ -1,0 +1,641 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../models/cdk_issue.dart';
+import '../services/cdk_sync_service.dart';
+
+class SearchIssuesScreen extends StatefulWidget {
+  final String? initialSelectedIssueId;
+
+  const SearchIssuesScreen({
+    super.key,
+    this.initialSelectedIssueId,
+  });
+
+  @override
+  State<SearchIssuesScreen> createState() => _SearchIssuesScreenState();
+}
+
+class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
+  final _searchCtrl = TextEditingController();
+  final _noteCtrl = TextEditingController();
+
+  String _platformFilter = 'All';
+  String _statusFilter = 'All';
+  String? _selectedIssueId;
+  bool _mobileDetailOpen = false;
+  bool _savingNote = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedIssueId = widget.initialSelectedIssueId;
+    if (widget.initialSelectedIssueId != null) {
+      _mobileDetailOpen = true;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchIssuesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialSelectedIssueId != null &&
+        widget.initialSelectedIssueId != oldWidget.initialSelectedIssueId) {
+      setState(() {
+        _selectedIssueId = widget.initialSelectedIssueId;
+        _mobileDetailOpen = true;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  String _formatIso(String raw) {
+    final dt = DateTime.tryParse(raw)?.toLocal();
+    if (dt == null) return raw;
+    return DateFormat('MMM d, yyyy • h:mm a').format(dt);
+  }
+
+  Color _statusBg(String status) {
+    switch (status) {
+      case 'In Progress':
+        return const Color(0xFFFEF3C7);
+      case 'Unresolved':
+        return const Color(0xFFFEE2E2);
+      case 'Resolved':
+        return const Color(0xFFD1FAE5);
+      default:
+        return const Color(0xFFDBEAFE);
+    }
+  }
+
+  Color _statusFg(String status) {
+    switch (status) {
+      case 'In Progress':
+        return const Color(0xFF92400E);
+      case 'Unresolved':
+        return const Color(0xFF991B1B);
+      case 'Resolved':
+        return const Color(0xFF065F46);
+      default:
+        return const Color(0xFF1E40AF);
+    }
+  }
+
+  List<CdkIssue> _filteredIssues(List<CdkIssue> all) {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return all.where((issue) {
+      if (_platformFilter != 'All' && issue.platform != _platformFilter) {
+        return false;
+      }
+      if (_statusFilter != 'All' && issue.status != _statusFilter) {
+        return false;
+      }
+      if (q.isNotEmpty) {
+        final notesText = issue.notes
+            .map((n) => '${n.text} ${n.authorName} ${n.authorEmail}')
+            .join(' ');
+        final attText = issue.attachments.map((a) => a.name).join(' ');
+        final hay = [
+          issue.issueCode,
+          issue.platform,
+          issue.status,
+          issue.description,
+          issue.evidenceLink,
+          issue.createdByEmail,
+          notesText,
+          attText,
+        ].join(' ').toLowerCase();
+        if (!hay.contains(q)) return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  Future<void> _openExternalUrl(String url) async {
+    if (url.trim().isEmpty) return;
+    final uri = Uri.tryParse(url.trim());
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _submitNote(String issueId) async {
+    final txt = _noteCtrl.text.trim();
+    if (txt.isEmpty) return;
+    setState(() => _savingNote = true);
+    try {
+      await CdkSyncService.instance.addNoteToIssue(issueId, txt);
+      _noteCtrl.clear();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content:
+                Text('Note added & synced automatically to Drive and Sheet.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to add note: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _savingNote = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: CdkSyncService.instance,
+      builder: (context, _) {
+        final cs = Theme.of(context).colorScheme;
+        final allIssues = CdkSyncService.instance.issues;
+        final filtered = _filteredIssues(allIssues);
+
+        CdkIssue? selected;
+        if (filtered.isNotEmpty) {
+          selected = filtered.firstWhere(
+            (i) => i.id == _selectedIssueId,
+            orElse: () => filtered.first,
+          );
+          _selectedIssueId = selected.id;
+        }
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Search & Filter Toolbar
+              Card(
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(color: cs.outlineVariant),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _searchCtrl,
+                              onChanged: (_) => setState(() {}),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                prefixIcon: Icon(Icons.search_rounded),
+                                hintText:
+                                    'Search Issue ID, description, notes, or files...',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          DropdownButton<String>(
+                            value: _platformFilter,
+                            items: const [
+                              DropdownMenuItem(
+                                  value: 'All', child: Text('All Platforms')),
+                              DropdownMenuItem(
+                                  value: 'Website', child: Text('CDK Website')),
+                              DropdownMenuItem(
+                                  value: 'Mobile App',
+                                  child: Text('CDK Mobile App')),
+                            ],
+                            onChanged: (v) => setState(
+                                () => _platformFilter = v ?? 'All'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            'All',
+                            ...CdkIssue.allStatuses,
+                          ].map((st) {
+                            final count = st == 'All'
+                                ? allIssues.length
+                                : allIssues
+                                    .where((i) => i.status == st)
+                                    .length;
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                label: Text('$st ($count)'),
+                                selected: _statusFilter == st,
+                                onSelected: (_) =>
+                                    setState(() => _statusFilter = st),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // Workspace
+              Expanded(
+                child: filtered.isEmpty
+                    ? Center(
+                        child: Text(
+                          allIssues.isEmpty
+                              ? 'No CDK issues logged yet. Submit an issue on Page 1.'
+                              : 'No issues match your current search or filter.',
+                          style: TextStyle(color: cs.onSurfaceVariant),
+                        ),
+                      )
+                    : LayoutBuilder(
+                        builder: (context, constraints) {
+                          final isWide = constraints.maxWidth >= 860;
+                          if (isWide) {
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                SizedBox(
+                                  width: 370,
+                                  child: _buildIssueList(filtered),
+                                ),
+                                const SizedBox(width: 18),
+                                Expanded(
+                                  child: selected != null
+                                      ? _buildIssueDetail(selected)
+                                      : const SizedBox.shrink(),
+                                ),
+                              ],
+                            );
+                          }
+
+                          if (_mobileDetailOpen && selected != null) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                TextButton.icon(
+                                  onPressed: () => setState(
+                                      () => _mobileDetailOpen = false),
+                                  icon: const Icon(Icons.arrow_back_rounded),
+                                  label: const Text('Back to Issue List'),
+                                ),
+                                Expanded(child: _buildIssueDetail(selected)),
+                              ],
+                            );
+                          }
+
+                          return _buildIssueList(filtered);
+                        },
+                      ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildIssueList(List<CdkIssue> list) {
+    final cs = Theme.of(context).colorScheme;
+    return ListView.separated(
+      itemCount: list.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      itemBuilder: (context, idx) {
+        final item = list[idx];
+        final isSel = item.id == _selectedIssueId;
+        return InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => setState(() {
+            _selectedIssueId = item.id;
+            _mobileDetailOpen = true;
+          }),
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: isSel
+                  ? cs.primaryContainer.withValues(alpha: 0.3)
+                  : cs.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isSel ? cs.primary : cs.outlineVariant,
+                width: isSel ? 1.6 : 1.0,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          item.issueCode,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w700, fontSize: 13),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: cs.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            item.platform,
+                            style: const TextStyle(
+                                fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                    _buildStatusPill(item.status),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  item.description,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      _formatIso(item.updatedAt),
+                      style: TextStyle(
+                          fontSize: 11, color: cs.onSurfaceVariant),
+                    ),
+                    Text(
+                      '${item.notes.length} notes • ${item.attachments.length} files',
+                      style: TextStyle(
+                          fontSize: 11, color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildStatusPill(String status) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      decoration: BoxDecoration(
+        color: _statusBg(status),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        status,
+        style: TextStyle(
+          color: _statusFg(status),
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildIssueDetail(CdkIssue issue) {
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: cs.outlineVariant),
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      issue.issueCode,
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleLarge
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    Chip(
+                      label: Text('CDK ${issue.platform}'),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    _buildStatusPill(issue.status),
+                  ],
+                ),
+              ],
+            ),
+            Text(
+              'Reported ${_formatIso(issue.createdAt)}${issue.createdByEmail.isNotEmpty ? ' by ${issue.createdByEmail}' : ''}',
+              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+            ),
+            const Divider(height: 28),
+
+            // Status Selector: Open, In Progress, Unresolved, Resolved
+            Text(
+              'MARK ISSUE STATUS',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: CdkIssue.allStatuses.map((st) {
+                final active = issue.status == st;
+                return ChoiceChip(
+                  label: Text(st),
+                  selected: active,
+                  selectedColor: _statusBg(st),
+                  labelStyle: TextStyle(
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                    color: active ? _statusFg(st) : cs.onSurface,
+                  ),
+                  onSelected: (_) =>
+                      CdkSyncService.instance.updateIssueStatus(issue.id, st),
+                );
+              }).toList(),
+            ),
+            const Divider(height: 28),
+
+            Text(
+              'ISSUE DESCRIPTION',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            SelectableText(
+              issue.description,
+              style: const TextStyle(fontSize: 15, height: 1.5),
+            ),
+
+            if (issue.evidenceLink.isNotEmpty) ...[
+              const Divider(height: 28),
+              Text(
+                'EVIDENCE LINK',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () => _openExternalUrl(issue.evidenceLink),
+                icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                label: Text(
+                  issue.evidenceLink,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+
+            if (issue.attachments.isNotEmpty) ...[
+              const Divider(height: 28),
+              Text(
+                'UPLOADED IMAGES & DOCUMENTS (${issue.attachments.length})',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: issue.attachments.map((att) {
+                  return ActionChip(
+                    avatar: Icon(
+                      att.isImage
+                          ? Icons.image_outlined
+                          : Icons.description_outlined,
+                      size: 18,
+                    ),
+                    label: Text(att.name),
+                    onPressed: () => _openExternalUrl(
+                      att.webViewLink.isNotEmpty
+                          ? att.webViewLink
+                          : CdkSyncService.instance.attachmentPreviewUrl(att),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+
+            const Divider(height: 28),
+            Text(
+              'ISSUE NOTES (${issue.notes.length})',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (issue.notes.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
+                  'No notes added yet. Any note added below syncs automatically across devices and your Google Sheet.',
+                  style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+                ),
+              )
+            else
+              Column(
+                children: issue.notes.map((n) {
+                  return Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerLowest,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: cs.outlineVariant),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              n.authorName,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w700, fontSize: 12),
+                            ),
+                            Text(
+                              _formatIso(n.createdAt),
+                              style: TextStyle(
+                                  fontSize: 11, color: cs.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        SelectableText(n.text),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+
+            const SizedBox(height: 6),
+            TextField(
+              controller: _noteCtrl,
+              minLines: 2,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                hintText:
+                    'Add a new note (automatically syncs to Google Drive & Google Sheet)...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.icon(
+                onPressed:
+                    _savingNote ? null : () => _submitNote(issue.id),
+                icon: const Icon(Icons.add_comment_rounded, size: 17),
+                label: Text(_savingNote ? 'Syncing Note…' : 'Add Note'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

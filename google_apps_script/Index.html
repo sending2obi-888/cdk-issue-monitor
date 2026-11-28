@@ -1,0 +1,2832 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CDK Issue Monitor — Website &amp; Mobile App Tracker</title>
+  <meta
+    name="description"
+    content="Track and resolve CDK Website and Mobile App issues with zero-key Google Single Sign-On, automatic multi-device Google Drive sync, evidence uploads, and live Google Sheets reporting."
+  />
+  
+  
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+:root {
+  /* Curated HSL Enterprise Operational Palette */
+  --bg-canvas: hsl(214, 33%, 97%);
+  --bg-subtle: hsl(214, 28%, 94%);
+  --surface: hsl(0, 0%, 100%);
+  --surface-hover: hsl(214, 35%, 98.5%);
+  --surface-selected: hsl(213, 88%, 97%);
+
+  --ink-strong: hsl(218, 42%, 12%);
+  --ink-body: hsl(217, 24%, 25%);
+  --ink-muted: hsl(215, 16%, 46%);
+  --ink-faint: hsl(215, 14%, 62%);
+
+  --brand-navy: hsl(216, 55%, 16%);
+  --brand-primary: hsl(213, 84%, 42%);
+  --brand-primary-hover: hsl(213, 88%, 35%);
+  --brand-primary-soft: hsl(213, 90%, 94%);
+
+  --border-subtle: hsl(214, 22%, 89%);
+  --border-medium: hsl(214, 20%, 81%);
+  --focus-ring: hsla(213, 84%, 45%, 0.22);
+
+  /* Status Semantic Tokens */
+  --status-open-bg: hsl(213, 92%, 94%);
+  --status-open-ink: hsl(213, 84%, 33%);
+  --status-open-dot: hsl(213, 86%, 46%);
+
+  --status-progress-bg: hsl(39, 96%, 92%);
+  --status-progress-ink: hsl(30, 86%, 30%);
+  --status-progress-dot: hsl(35, 92%, 46%);
+
+  --status-unresolved-bg: hsl(354, 88%, 94%);
+  --status-unresolved-ink: hsl(354, 74%, 35%);
+  --status-unresolved-dot: hsl(354, 80%, 50%);
+
+  --status-resolved-bg: hsl(152, 68%, 92%);
+  --status-resolved-ink: hsl(154, 74%, 24%);
+  --status-resolved-dot: hsl(152, 70%, 36%);
+
+  /* Elevation & Geometry */
+  --shadow-xs: 0 1px 2px hsla(218, 40%, 12%, 0.04);
+  --shadow-sm: 0 1px 3px hsla(218, 40%, 12%, 0.06), 0 1px 2px hsla(218, 40%, 12%, 0.04);
+  --shadow-md: 0 6px 18px -4px hsla(218, 40%, 12%, 0.08), 0 2px 6px -1px hsla(218, 40%, 12%, 0.04);
+  --shadow-lg: 0 18px 36px -8px hsla(218, 40%, 12%, 0.14), 0 4px 10px -2px hsla(218, 40%, 12%, 0.06);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background-color: var(--bg-canvas);
+  color: var(--ink-body);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ============================================================================
+   Top Navigation Bar
+   ============================================================================ */
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: hsla(0, 0%, 100%, 0.92);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.header-inner {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.brand-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-xs);
+}
+
+.brand-title {
+  font-size: 1.04rem;
+  font-weight: 700;
+  color: var(--ink-strong);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.brand-subtitle {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.page-nav {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-subtle);
+  padding: 4px;
+  border-radius: var(--radius-md);
+  gap: 4px;
+}
+
+.nav-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  font-weight: 600;
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.nav-tab:hover {
+  color: var(--ink-strong);
+}
+
+.nav-tab.active {
+  background: var(--surface);
+  color: var(--ink-strong);
+  box-shadow: var(--shadow-xs);
+}
+
+.nav-count-badge {
+  background: var(--brand-primary-soft);
+  color: var(--brand-primary);
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sync-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-resolved-dot);
+}
+
+.sync-status-pill.syncing .sync-dot {
+  background: var(--brand-primary);
+  animation: pulseDot 1s infinite ease-in-out;
+}
+
+.sync-status-pill.error .sync-dot {
+  background: var(--status-unresolved-dot);
+}
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+
+.icon-btn {
+  appearance: none;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface);
+  color: var(--ink-body);
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.icon-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-medium);
+}
+
+.sheet-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: var(--radius-sm);
+  background: hsl(152, 65%, 95%);
+  color: hsl(154, 74%, 23%);
+  border: 1px solid hsl(152, 48%, 82%);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.sheet-link-btn:hover {
+  background: hsl(152, 65%, 90%);
+}
+
+/* Google Single Sign-On Button */
+.google-sso-btn {
+  appearance: none;
+  border: 1px solid var(--border-medium);
+  background: var(--surface);
+  color: var(--ink-strong);
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  font-weight: 600;
+  padding: 8px 15px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.google-sso-btn:hover {
+  background: var(--surface-hover);
+  border-color: hsl(214, 22%, 70%);
+  box-shadow: var(--shadow-sm);
+}
+
+.google-sso-btn.large {
+  font-size: 0.96rem;
+  padding: 12px 22px;
+  border-radius: var(--radius-md);
+}
+
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 10px 4px 5px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface);
+}
+
+.user-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--brand-navy);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.user-email-text {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ink-strong);
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.signout-link {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.signout-link:hover {
+  color: var(--status-unresolved-ink);
+}
+
+/* ============================================================================
+   Main Layout & Auth Gate
+   ============================================================================ */
+.main-container {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 28px 24px 64px;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.sso-gate-card {
+  max-width: 560px;
+  margin: 44px auto;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 36px 32px;
+  box-shadow: var(--shadow-md);
+  text-align: center;
+}
+
+.sso-gate-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 18px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--brand-primary-soft);
+  color: var(--brand-primary);
+}
+
+.sso-gate-card h1 {
+  margin: 0 0 10px;
+  font-size: 1.48rem;
+  font-weight: 700;
+  color: var(--ink-strong);
+  letter-spacing: -0.025em;
+}
+
+.sso-gate-card p {
+  margin: 0 0 24px;
+  color: var(--ink-muted);
+  font-size: 0.95rem;
+}
+
+.sso-feature-list {
+  text-align: left;
+  background: var(--bg-canvas);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  margin: 0 0 24px;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+  font-size: 0.87rem;
+  color: var(--ink-body);
+}
+
+.sso-feature-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.sso-check {
+  color: var(--status-resolved-dot);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+   Page 1: Report Issue Form
+   ============================================================================ */
+.form-shell {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.page-heading {
+  margin-bottom: 22px;
+}
+
+.page-heading h1 {
+  margin: 0 0 6px;
+  font-size: 1.55rem;
+  font-weight: 700;
+  color: var(--ink-strong);
+  letter-spacing: -0.025em;
+}
+
+.page-heading p {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.93rem;
+}
+
+.surface-card {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 28px;
+  box-shadow: var(--shadow-sm);
+}
+
+.field-group {
+  margin-bottom: 24px;
+}
+
+.field-label {
+  display: block;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--ink-strong);
+  margin-bottom: 8px;
+}
+
+.field-hint {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+  margin-top: 6px;
+}
+
+/* Platform Choice Cards (Website vs Mobile App) */
+.platform-selector {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.platform-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 15px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-subtle);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.platform-option:hover {
+  border-color: var(--border-medium);
+  background: var(--surface-hover);
+}
+
+.platform-option input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.platform-option.selected {
+  border-color: var(--brand-primary);
+  background: var(--surface-selected);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.platform-icon-box {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--ink-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.platform-option.selected .platform-icon-box {
+  background: var(--brand-primary);
+  color: #fff;
+}
+
+.platform-option-title {
+  font-weight: 700;
+  font-size: 0.94rem;
+  color: var(--ink-strong);
+  display: block;
+}
+
+.platform-option-sub {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  display: block;
+}
+
+/* Text Inputs & Textareas */
+.text-input,
+.textarea-input,
+.select-input {
+  width: 100%;
+  font-family: var(--font-sans);
+  font-size: 0.94rem;
+  color: var(--ink-strong);
+  background: var(--surface);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  padding: 11px 14px;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.text-input:focus,
+.textarea-input:focus,
+.select-input:focus {
+  outline: none;
+  border-color: var(--brand-primary);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.textarea-input {
+  min-height: 132px;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+/* Upload Images or Documents Zone */
+.upload-zone {
+  border: 1.5px dashed var(--border-medium);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.upload-zone.dragover {
+  border-color: var(--brand-primary);
+  background: var(--surface-selected);
+}
+
+.upload-zone-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.upload-icon-circle {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--brand-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.secondary-btn {
+  appearance: none;
+  border: 1px solid var(--border-medium);
+  background: var(--surface);
+  color: var(--ink-strong);
+  font-family: var(--font-sans);
+  font-size: 0.87rem;
+  font-weight: 600;
+  padding: 9px 16px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: var(--shadow-xs);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.secondary-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--ink-muted);
+}
+
+.staged-files-list {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.staged-file-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.staged-thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.staged-file-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.staged-file-name {
+  font-size: 0.81rem;
+  font-weight: 600;
+  color: var(--ink-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.staged-file-size {
+  font-size: 0.73rem;
+  color: var(--ink-muted);
+}
+
+.remove-file-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 4px;
+}
+
+.remove-file-btn:hover {
+  color: var(--status-unresolved-ink);
+  background: var(--status-unresolved-bg);
+}
+
+.form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.drive-note {
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.primary-btn {
+  appearance: none;
+  border: none;
+  background: var(--brand-primary);
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 0.93rem;
+  font-weight: 600;
+  padding: 11px 22px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: var(--shadow-xs);
+  transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.primary-btn:hover:not(:disabled) {
+  background: var(--brand-primary-hover);
+}
+
+.primary-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ============================================================================
+   Page 2: Search & View Issues
+   ============================================================================ */
+.issues-toolbar {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.search-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.search-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 240px;
+}
+
+.search-input-icon {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.search-input {
+  padding-left: 38px;
+}
+
+.platform-filter-select {
+  width: auto;
+  min-width: 170px;
+}
+
+.status-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.filter-chip {
+  appearance: none;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--ink-body);
+  font-family: var(--font-sans);
+  font-size: 0.81rem;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all var(--transition-fast);
+}
+
+.filter-chip:hover {
+  border-color: var(--border-medium);
+  background: var(--surface);
+}
+
+.filter-chip.active {
+  background: var(--brand-navy);
+  border-color: var(--brand-navy);
+  color: #fff;
+}
+
+.filter-chip-count {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  opacity: 0.85;
+}
+
+/* Split Master-Detail Workspace */
+.issues-workspace {
+  display: grid;
+  grid-template-columns: minmax(320px, 430px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.issues-list-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.issue-list-card {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 15px 16px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  font-family: var(--font-sans);
+  box-shadow: var(--shadow-xs);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background var(--transition-fast);
+}
+
+.issue-list-card:hover {
+  border-color: var(--border-medium);
+  box-shadow: var(--shadow-sm);
+}
+
+.issue-list-card.selected {
+  border-color: var(--brand-primary);
+  background: var(--surface-selected);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.issue-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.issue-code-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.issue-code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-strong);
+}
+
+.platform-tag {
+  font-size: 0.73rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--ink-body);
+}
+
+/* Semantic Status Badges */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+.status-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.status-badge[data-status="Open"] {
+  background: var(--status-open-bg);
+  color: var(--status-open-ink);
+}
+.status-badge[data-status="Open"]::before {
+  background: var(--status-open-dot);
+}
+
+.status-badge[data-status="In Progress"] {
+  background: var(--status-progress-bg);
+  color: var(--status-progress-ink);
+}
+.status-badge[data-status="In Progress"]::before {
+  background: var(--status-progress-dot);
+}
+
+.status-badge[data-status="Unresolved"] {
+  background: var(--status-unresolved-bg);
+  color: var(--status-unresolved-ink);
+}
+.status-badge[data-status="Unresolved"]::before {
+  background: var(--status-unresolved-dot);
+}
+
+.status-badge[data-status="Resolved"] {
+  background: var(--status-resolved-bg);
+  color: var(--status-resolved-ink);
+}
+.status-badge[data-status="Resolved"]::before {
+  background: var(--status-resolved-dot);
+}
+
+.issue-card-desc {
+  margin: 0 0 10px;
+  font-size: 0.89rem;
+  color: var(--ink-strong);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.45;
+}
+
+.issue-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.issue-card-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Detail Panel */
+.issue-detail-pane {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 26px 28px;
+  box-shadow: var(--shadow-sm);
+  position: sticky;
+  top: 78px;
+}
+
+.mobile-back-btn {
+  display: none;
+  margin-bottom: 14px;
+}
+
+.detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.detail-id-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.detail-code {
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ink-strong);
+}
+
+.detail-timestamps {
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.detail-section {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.detail-section:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.detail-section-title {
+  margin: 0 0 10px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+}
+
+/* Interactive Status Controls: Open, In Progress, Unresolved, Resolved */
+.status-action-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.status-action-btn {
+  appearance: none;
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--ink-body);
+  font-family: var(--font-sans);
+  font-size: 0.83rem;
+  font-weight: 600;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: all var(--transition-fast);
+}
+
+.status-action-btn:hover {
+  border-color: var(--border-medium);
+  background: var(--surface);
+}
+
+.status-action-btn .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.status-action-btn[data-status="Open"] .dot { background: var(--status-open-dot); }
+.status-action-btn[data-status="In Progress"] .dot { background: var(--status-progress-dot); }
+.status-action-btn[data-status="Unresolved"] .dot { background: var(--status-unresolved-dot); }
+.status-action-btn[data-status="Resolved"] .dot { background: var(--status-resolved-dot); }
+
+.status-action-btn.active[data-status="Open"] {
+  background: var(--status-open-bg);
+  border-color: var(--status-open-dot);
+  color: var(--status-open-ink);
+  font-weight: 700;
+}
+.status-action-btn.active[data-status="In Progress"] {
+  background: var(--status-progress-bg);
+  border-color: var(--status-progress-dot);
+  color: var(--status-progress-ink);
+  font-weight: 700;
+}
+.status-action-btn.active[data-status="Unresolved"] {
+  background: var(--status-unresolved-bg);
+  border-color: var(--status-unresolved-dot);
+  color: var(--status-unresolved-ink);
+  font-weight: 700;
+}
+.status-action-btn.active[data-status="Resolved"] {
+  background: var(--status-resolved-bg);
+  border-color: var(--status-resolved-dot);
+  color: var(--status-resolved-ink);
+  font-weight: 700;
+}
+
+.detail-description-box {
+  margin: 0;
+  font-size: 0.96rem;
+  color: var(--ink-strong);
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+.evidence-link-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  color: var(--brand-primary);
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-decoration: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.evidence-link-box:hover {
+  background: var(--brand-primary-soft);
+}
+
+/* Attachments Gallery */
+.attachments-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 12px;
+}
+
+.attachment-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+}
+
+.attachment-preview {
+  height: 112px;
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.attachment-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 200ms ease;
+}
+
+.attachment-preview:hover img {
+  transform: scale(1.04);
+}
+
+.attachment-doc-badge {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--brand-navy);
+  border: 1px solid var(--border-subtle);
+}
+
+.attachment-footer {
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.attachment-name {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ink-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attachment-drive-link {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--brand-primary);
+  text-decoration: none;
+}
+
+.attachment-drive-link:hover {
+  text-decoration: underline;
+}
+
+/* Notes Timeline & Auto-Sync Input */
+.notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.note-item {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 11px 14px;
+}
+
+.note-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.note-author {
+  font-weight: 700;
+  color: var(--ink-body);
+}
+
+.note-text {
+  margin: 0;
+  font-size: 0.89rem;
+  color: var(--ink-strong);
+  white-space: pre-wrap;
+}
+
+.note-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.note-composer textarea {
+  min-height: 78px;
+}
+
+.note-composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.empty-state {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--ink-muted);
+}
+
+.empty-state h3 {
+  margin: 0 0 6px;
+  color: var(--ink-strong);
+  font-size: 1.05rem;
+}
+
+/* Image Lightbox Modal */
+.lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: hsla(218, 45%, 8%, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.lightbox-content {
+  max-width: min(92vw, 1040px);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.lightbox-content img {
+  max-width: 100%;
+  max-height: 78vh;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg);
+  background: #fff;
+}
+
+.lightbox-caption {
+  color: #fff;
+  font-size: 0.88rem;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.lightbox-caption a {
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+/* Toast Notification */
+.toast-container {
+  position: fixed;
+  bottom: 22px;
+  right: 22px;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.toast {
+  background: var(--ink-strong);
+  color: #fff;
+  padding: 12px 16px;
+  border-radius: var(--radius-sm);
+  font-size: 0.86rem;
+  font-weight: 500;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.toast-action-btn {
+  appearance: none;
+  border: none;
+  background: hsla(0, 0%, 100%, 0.16);
+  color: #fff;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 960px) {
+  .issues-workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .issue-detail-pane {
+    position: static;
+  }
+
+  .issues-workspace.mobile-detail-open .issues-list-pane {
+    display: none;
+  }
+
+  .issues-workspace:not(.mobile-detail-open) .issue-detail-pane.mobile-collapsible {
+    display: none;
+  }
+
+  .mobile-back-btn {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 640px) {
+  .header-inner {
+    padding: 10px 16px;
+  }
+
+  .main-container {
+    padding: 18px 14px 52px;
+  }
+
+  .surface-card,
+  .issue-detail-pane {
+    padding: 20px 16px;
+  }
+
+  .platform-selector {
+    grid-template-columns: 1fr;
+  }
+
+  .status-action-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+</style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        
+        <div>
+          <div class="brand-title">CDK Issue Monitor</div>
+          <div class="brand-subtitle">Website &amp; Mobile App Tracker</div>
+        </div>
+      </div>
+
+      <nav class="page-nav" aria-label="Primary Navigation">
+        <button
+          type="button"
+          id="nav-report-tab"
+          class="nav-tab active"
+          aria-selected="true"
+        >
+          Report Issue
+        </button>
+        <button
+          type="button"
+          id="nav-issues-tab"
+          class="nav-tab"
+          aria-selected="false"
+        >
+          Search &amp; View Issues
+          <span id="nav-issues-count" class="nav-count-badge">0</span>
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <div id="sync-status-pill" class="sync-status-pill hidden" role="status" aria-live="polite">
+          <span class="sync-dot"></span>
+          <span id="sync-status-text">Synced with Google Drive</span>
+        </div>
+
+        <button
+          type="button"
+          id="manual-sync-btn"
+          class="icon-btn hidden"
+          title="Sync with Google Drive &amp; Google Sheets now"
+          aria-label="Sync with Google Drive now"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+            <path d="M16 16h5v5"/>
+          </svg>
+        </button>
+
+        <a
+          id="open-google-sheet-btn"
+          href="#"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="sheet-link-btn hidden"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2"/>
+            <path d="M3 9h18"/>
+            <path d="M9 21V9"/>
+          </svg>
+          <span>Open Google Sheet</span>
+        </a>
+
+        <button type="button" id="header-google-signin-btn" class="google-sso-btn">
+          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
+            <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+          </svg>
+          <span>Sign in with Google</span>
+        </button>
+
+        <div id="signed-in-user-chip" class="user-chip hidden">
+          <img id="user-avatar-img" class="user-avatar hidden" alt="User avatar" />
+          <span id="user-avatar-fallback" class="user-avatar">G</span>
+          <span id="user-email-label" class="user-email-text"></span>
+          <button type="button" id="signout-btn" class="signout-link">Sign out</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-container">
+    <!-- Google Single Sign-On Gate (Zero API Keys / Zero OAuth Keys) -->
+    <section id="sso-gate-section" class="sso-gate-card hidden" aria-labelledby="sso-gate-heading">
+      <div class="sso-gate-icon">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="m9 12 2 2 4-4"/>
+        </svg>
+      </div>
+      <h1 id="sso-gate-heading">Sign in with your Google Account</h1>
+      <p>
+        Monitor CDK Website and Mobile App issues with zero setup. No API keys or OAuth keys required.
+      </p>
+      <ul class="sso-feature-list">
+        <li>
+          <span class="sso-check">✓</span>
+          <span>Stores your entire issue database &amp; uploaded evidence files directly in your own <strong>Google Drive</strong></span>
+        </li>
+        <li>
+          <span class="sso-check">✓</span>
+          <span>Automatically creates and updates a live <strong>Google Spreadsheet</strong> showing all issues, statuses, and notes</span>
+        </li>
+        <li>
+          <span class="sso-check">✓</span>
+          <span>Syncs automatically every time you open the app on any laptop, Chromebook, tablet, or phone</span>
+        </li>
+      </ul>
+      <button type="button" id="gate-google-signin-btn" class="google-sso-btn large">
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
+          <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
+          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+        </svg>
+        <span>Continue with Google Single Sign-On</span>
+      </button>
+    </section>
+
+    <!-- Authenticated Workspace -->
+    <div id="authenticated-workspace" class="hidden">
+      <!-- PAGE 1: INPUTTING AN ISSUE -->
+      <section id="page-report-issue" class="form-shell" aria-labelledby="report-page-heading">
+        <div class="page-heading">
+          <h1 id="report-page-heading">Log a CDK Issue</h1>
+          <p>
+            Record an issue affecting CDK's website or mobile app. All details and attachments save directly to your Google Drive and sync to your Google Sheet.
+          </p>
+        </div>
+
+        <form id="report-issue-form" class="surface-card" novalidate>
+          <!-- Field 1: Choose Website or Mobile App -->
+          <div class="field-group">
+            <span class="field-label">1. Target Platform</span>
+            <div class="platform-selector" role="radiogroup" aria-label="Issue Platform">
+              <label id="platform-card-website" class="platform-option selected">
+                <input
+                  type="radio"
+                  name="platform"
+                  id="platform-radio-website"
+                  value="Website"
+                  checked
+                />
+                <span class="platform-icon-box" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="3" width="20" height="14" rx="2"/>
+                    <path d="M8 21h8"/>
+                    <path d="M12 17v4"/>
+                  </svg>
+                </span>
+                <span>
+                  <span class="platform-option-title">CDK Website</span>
+                  <span class="platform-option-sub">Browser portal, DMS web modules &amp; desktop workflows</span>
+                </span>
+              </label>
+
+              <label id="platform-card-mobile" class="platform-option">
+                <input
+                  type="radio"
+                  name="platform"
+                  id="platform-radio-mobile"
+                  value="Mobile App"
+                />
+                <span class="platform-icon-box" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="5" y="2" width="14" height="20" rx="2"/>
+                    <path d="M12 18h.01"/>
+                  </svg>
+                </span>
+                <span>
+                  <span class="platform-option-title">CDK Mobile App</span>
+                  <span class="platform-option-sub">iOS &amp; Android mobile app, mobile service &amp; push login</span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Field 2: Description of the Issue -->
+          <div class="field-group">
+            <label for="issue-description-input" class="field-label">
+              2. Description of the Issue
+            </label>
+            <textarea
+              id="issue-description-input"
+              class="textarea-input"
+              placeholder="Describe what happened, which CDK screen or workflow is affected, any error messages shown, and steps to reproduce..."
+              required
+            ></textarea>
+          </div>
+
+          <!-- Field 3: Link to Evidence of the Issue -->
+          <div class="field-group">
+            <label for="issue-evidence-link-input" class="field-label">
+              3. Link to Evidence of the Issue
+            </label>
+            <input
+              type="url"
+              id="issue-evidence-link-input"
+              class="text-input"
+              placeholder="https://... (e.g., CDK page URL, screen recording link, support ticket, or shared evidence URL)"
+            />
+            <span class="field-hint">Optional external URL pointing to video capture, affected CDK URL, or support ticket.</span>
+          </div>
+
+          <!-- Field 4: Button for Uploading Images or Documents Related to the Issue -->
+          <div class="field-group">
+            <span class="field-label">4. Upload Images or Documents</span>
+            <div id="upload-dropzone" class="upload-zone">
+              <div class="upload-zone-info">
+                <div class="upload-icon-circle" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" y1="3" x2="12" y2="15"/>
+                  </svg>
+                </div>
+                <div>
+                  <strong style="font-size: 0.88rem; color: var(--ink-strong); display: block;">
+                    Attach screenshots, photos, PDFs, or logs
+                  </strong>
+                  <span style="font-size: 0.78rem; color: var(--ink-muted);">
+                    Uploaded directly to your Google Drive (PNG, JPG, WEBP, PDF, DOCX, XLSX, CSV, TXT)
+                  </span>
+                </div>
+              </div>
+
+              <input
+                type="file"
+                id="issue-files-input"
+                class="hidden"
+                multiple
+                accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.log,.json,.har,.zip"
+              />
+              <button type="button" id="upload-files-btn" class="secondary-btn">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+                </svg>
+                <span>Upload Images or Documents</span>
+              </button>
+            </div>
+
+            <div id="staged-files-container" class="staged-files-list hidden"></div>
+          </div>
+
+          <div class="form-footer">
+            <span class="drive-note">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              </svg>
+              <span>Automatically saved to Google Drive &amp; synced to your Google Spreadsheet</span>
+            </span>
+
+            <button type="submit" id="submit-issue-btn" class="primary-btn">
+              <span>Submit Issue</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- PAGE 2: SEARCHING AND VIEWING ISSUES -->
+      <section id="page-search-issues" class="hidden" aria-labelledby="search-page-heading">
+        <div class="page-heading">
+          <h1 id="search-page-heading">Search &amp; View CDK Issues</h1>
+          <p>
+            Search reported Website and Mobile App issues, update statuses, and add notes that sync automatically across all devices and your Google Sheet.
+          </p>
+        </div>
+
+        <div class="issues-toolbar">
+          <div class="search-row">
+            <div class="search-input-wrap">
+              <svg class="search-input-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"/>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input
+                type="search"
+                id="search-issues-input"
+                class="text-input search-input"
+                placeholder="Search by Issue ID, description, note, evidence link, or filename..."
+              />
+            </div>
+
+            <select id="filter-platform-select" class="select-input platform-filter-select" aria-label="Filter by Platform">
+              <option value="All">All Platforms</option>
+              <option value="Website">CDK Website</option>
+              <option value="Mobile App">CDK Mobile App</option>
+            </select>
+          </div>
+
+          <div id="status-filter-bar" class="status-filter-bar" role="group" aria-label="Filter by Status">
+            <button type="button" class="filter-chip active" data-filter-status="All">
+              All <span class="filter-chip-count" id="count-all">0</span>
+            </button>
+            <button type="button" class="filter-chip" data-filter-status="Open">
+              Open <span class="filter-chip-count" id="count-open">0</span>
+            </button>
+            <button type="button" class="filter-chip" data-filter-status="In Progress">
+              In Progress <span class="filter-chip-count" id="count-progress">0</span>
+            </button>
+            <button type="button" class="filter-chip" data-filter-status="Unresolved">
+              Unresolved <span class="filter-chip-count" id="count-unresolved">0</span>
+            </button>
+            <button type="button" class="filter-chip" data-filter-status="Resolved">
+              Resolved <span class="filter-chip-count" id="count-resolved">0</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="issues-empty-state" class="empty-state hidden">
+          <h3 id="empty-state-title">No CDK issues logged yet</h3>
+          <p id="empty-state-subtitle">Submit your first Website or Mobile App issue on the Report Issue page.</p>
+        </div>
+
+        <div id="issues-workspace" class="issues-workspace">
+          <div id="issues-list-pane" class="issues-list-pane" role="list"></div>
+
+          <aside id="issue-detail-pane" class="issue-detail-pane mobile-collapsible" aria-live="polite">
+            <button type="button" id="mobile-back-to-list-btn" class="secondary-btn mobile-back-btn">
+              ← Back to Issue List
+            </button>
+            <div id="issue-detail-content"></div>
+          </aside>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Image Preview Lightbox -->
+  <div id="image-lightbox" class="lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-label="Attachment Preview">
+    <div class="lightbox-content">
+      <img id="lightbox-img" src="" alt="Issue evidence preview" />
+      <div class="lightbox-caption">
+        <span id="lightbox-filename"></span>
+        <a id="lightbox-drive-link" href="#" target="_blank" rel="noopener noreferrer">Open in Google Drive ↗</a>
+        <button type="button" id="lightbox-close-btn" class="toast-action-btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Feedback -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script>
+const STATUS_OPTIONS = ['Open', 'In Progress', 'Unresolved', 'Resolved'];
+
+const state = {
+  signedIn: false,
+  user: null,
+  spreadsheetUrl: '',
+  spreadsheetId: '',
+  lastSyncedAt: null,
+  syncing: false,
+  activePage: 'report', // 'report' | 'issues'
+  issues: [],
+  selectedIssueId: null,
+  mobileDetailOpen: false,
+  searchQuery: '',
+  platformFilter: 'All',
+  statusFilter: 'All',
+  stagedFiles: [], // { id, name, mimeType, size, base64, previewUrl }
+};
+
+let lastAutoSyncMs = 0;
+
+// ============================================================================
+// DOM References
+// ============================================================================
+const els = {
+  navReportTab: document.getElementById('nav-report-tab'),
+  navIssuesTab: document.getElementById('nav-issues-tab'),
+  navIssuesCount: document.getElementById('nav-issues-count'),
+  syncStatusPill: document.getElementById('sync-status-pill'),
+  syncStatusText: document.getElementById('sync-status-text'),
+  manualSyncBtn: document.getElementById('manual-sync-btn'),
+  openSheetBtn: document.getElementById('open-google-sheet-btn'),
+  headerSigninBtn: document.getElementById('header-google-signin-btn'),
+  gateSigninBtn: document.getElementById('gate-google-signin-btn'),
+  userChip: document.getElementById('signed-in-user-chip'),
+  userAvatarImg: document.getElementById('user-avatar-img'),
+  userAvatarFallback: document.getElementById('user-avatar-fallback'),
+  userEmailLabel: document.getElementById('user-email-label'),
+  signoutBtn: document.getElementById('signout-btn'),
+
+  ssoGateSection: document.getElementById('sso-gate-section'),
+  authenticatedWorkspace: document.getElementById('authenticated-workspace'),
+  pageReport: document.getElementById('page-report-issue'),
+  pageSearch: document.getElementById('page-search-issues'),
+
+  reportForm: document.getElementById('report-issue-form'),
+  platformCardWebsite: document.getElementById('platform-card-website'),
+  platformCardMobile: document.getElementById('platform-card-mobile'),
+  platformRadioWebsite: document.getElementById('platform-radio-website'),
+  platformRadioMobile: document.getElementById('platform-radio-mobile'),
+  descriptionInput: document.getElementById('issue-description-input'),
+  evidenceLinkInput: document.getElementById('issue-evidence-link-input'),
+  uploadDropzone: document.getElementById('upload-dropzone'),
+  filesInput: document.getElementById('issue-files-input'),
+  uploadFilesBtn: document.getElementById('upload-files-btn'),
+  stagedFilesContainer: document.getElementById('staged-files-container'),
+  submitIssueBtn: document.getElementById('submit-issue-btn'),
+
+  searchInput: document.getElementById('search-issues-input'),
+  platformFilterSelect: document.getElementById('filter-platform-select'),
+  statusFilterBar: document.getElementById('status-filter-bar'),
+  countAll: document.getElementById('count-all'),
+  countOpen: document.getElementById('count-open'),
+  countProgress: document.getElementById('count-progress'),
+  countUnresolved: document.getElementById('count-unresolved'),
+  countResolved: document.getElementById('count-resolved'),
+
+  emptyState: document.getElementById('issues-empty-state'),
+  emptyStateTitle: document.getElementById('empty-state-title'),
+  emptyStateSubtitle: document.getElementById('empty-state-subtitle'),
+  issuesWorkspace: document.getElementById('issues-workspace'),
+  issuesListPane: document.getElementById('issues-list-pane'),
+  issueDetailPane: document.getElementById('issue-detail-pane'),
+  issueDetailContent: document.getElementById('issue-detail-content'),
+  mobileBackBtn: document.getElementById('mobile-back-to-list-btn'),
+
+  lightbox: document.getElementById('image-lightbox'),
+  lightboxImg: document.getElementById('lightbox-img'),
+  lightboxFilename: document.getElementById('lightbox-filename'),
+  lightboxDriveLink: document.getElementById('lightbox-drive-link'),
+  lightboxCloseBtn: document.getElementById('lightbox-close-btn'),
+  toastContainer: document.getElementById('toast-container'),
+};
+
+// ============================================================================
+// Utilities
+// ============================================================================
+function escapeHtml(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatBytes(bytes = 0) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function formatRelativeTime(iso) {
+  if (!iso) return 'Just now';
+  const diffSec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (diffSec < 15) return 'Just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return formatDateTime(iso);
+}
+
+function isImageMime(mime = '', name = '') {
+  if (String(mime).toLowerCase().startsWith('image/')) return true;
+  return /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(String(name));
+}
+
+function showToast(message, actionLabel = '', onAction = null) {
+  const item = document.createElement('div');
+  item.className = 'toast';
+  const textSpan = document.createElement('span');
+  textSpan.textContent = message;
+  item.appendChild(textSpan);
+
+  if (actionLabel && typeof onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action-btn';
+    btn.textContent = actionLabel;
+    btn.addEventListener('click', () => {
+      onAction();
+      item.remove();
+    });
+    item.appendChild(btn);
+  }
+
+  els.toastContainer.appendChild(item);
+  setTimeout(() => {
+    item.remove();
+  }, 4800);
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',').pop() : dataUrl;
+      resolve({ dataUrl, base64 });
+    };
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+// Google Apps Script transparent fetch adapter (when running on script.google.com)
+const __isAppsScript = typeof google !== 'undefined' && google.script && google.script.run;
+function callGas_(fnName, ...args) {
+  return new Promise((resolve, reject) => {
+    google.script.run
+      .withSuccessHandler(resolve)
+      .withFailureHandler((err) => reject(new Error(err?.message || String(err))))
+      [fnName](...args);
+  });
+}
+
+async function apiJson(url, options = {}) {
+  if (__isAppsScript) {
+    const method = (options.method || 'GET').toUpperCase();
+    const body = options.body ? JSON.parse(options.body) : {};
+    if (url === '/api/auth/status' || url === '/api/auth/google-sso' || url === '/api/sync') {
+      return callGas_('gasSyncAll');
+    }
+    if (url === '/api/issues' && method === 'POST') {
+      return callGas_('gasCreateIssue', body);
+    }
+    const statusMatch = url.match(/^\/api\/issues\/([^/]+)\/status$/);
+    if (statusMatch) {
+      return callGas_('gasUpdateIssueStatus', decodeURIComponent(statusMatch[1]), body.status);
+    }
+    const notesMatch = url.match(/^\/api\/issues\/([^/]+)\/notes$/);
+    if (notesMatch) {
+      return callGas_('gasAddIssueNote', decodeURIComponent(notesMatch[1]), body.text);
+    }
+  }
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || data.reason || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+// ============================================================================
+// Sync & Auth Lifecycle
+// ============================================================================
+function applyServerState(data) {
+  if (typeof data.signedIn === 'boolean') {
+    state.signedIn = data.signedIn;
+  }
+  if (data.user !== undefined) {
+    state.user = data.user;
+  }
+  if (data.spreadsheetUrl) {
+    state.spreadsheetUrl = data.spreadsheetUrl;
+  }
+  if (data.spreadsheetId) {
+    state.spreadsheetId = data.spreadsheetId;
+  }
+  if (data.lastSyncedAt || data.syncedAt) {
+    state.lastSyncedAt = data.syncedAt || data.lastSyncedAt;
+  }
+  if (Array.isArray(data.issues)) {
+    state.issues = data.issues;
+    if (
+      state.selectedIssueId &&
+      !state.issues.some((it) => it.id === state.selectedIssueId)
+    ) {
+      state.selectedIssueId = state.issues[0]?.id || null;
+    } else if (!state.selectedIssueId && state.issues.length > 0) {
+      state.selectedIssueId = state.issues[0].id;
+    }
+  }
+  renderAll();
+}
+
+function setSyncIndicator(mode, label) {
+  els.syncStatusPill.classList.remove('hidden', 'syncing', 'error');
+  if (mode === 'syncing') els.syncStatusPill.classList.add('syncing');
+  if (mode === 'error') els.syncStatusPill.classList.add('error');
+  els.syncStatusText.textContent = label;
+}
+
+async function syncOnAppOpenOrResume(force = false) {
+  const now = Date.now();
+  if (!force && now - lastAutoSyncMs < 2500) return;
+  lastAutoSyncMs = now;
+
+  try {
+    const statusData = await apiJson('/api/auth/status');
+    applyServerState(statusData);
+
+    if (!statusData.signedIn) {
+      return;
+    }
+
+    state.syncing = true;
+    setSyncIndicator('syncing', 'Syncing with Google Drive…');
+    const syncData = await apiJson('/api/sync', { method: 'POST', body: '{}' });
+    state.syncing = false;
+    applyServerState(syncData);
+    setSyncIndicator(
+      'ok',
+      `Synced • ${formatRelativeTime(state.lastSyncedAt || new Date().toISOString())}`
+    );
+  } catch (err) {
+    state.syncing = false;
+    if (state.signedIn) {
+      setSyncIndicator('error', 'Sync retry needed');
+    }
+    console.warn('[AutoSync]', err.message);
+  }
+}
+
+async function handleGoogleSignIn() {
+  try {
+    els.headerSigninBtn.disabled = true;
+    els.gateSigninBtn.disabled = true;
+    els.gateSigninBtn.querySelector('span').textContent =
+      'Signing in & preparing Google Sheet…';
+
+    const data = await apiJson('/api/auth/google-sso', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+
+    applyServerState(data);
+    setSyncIndicator('ok', 'Synced with Google Drive & Sheet');
+    showToast(
+      `Signed in as ${data.user?.email || 'Google User'}. Spreadsheet ready in Google Drive!`
+    );
+  } catch (err) {
+    showToast(err.message || 'Google Sign-In could not complete.');
+  } finally {
+    els.headerSigninBtn.disabled = false;
+    els.gateSigninBtn.disabled = false;
+    els.gateSigninBtn.querySelector('span').textContent =
+      'Continue with Google Single Sign-On';
+  }
+}
+
+async function handleSignOut() {
+  try {
+    await apiJson('/api/auth/signout', { method: 'POST', body: '{}' });
+    state.signedIn = false;
+    state.user = null;
+    state.issues = [];
+    state.selectedIssueId = null;
+    renderAll();
+    showToast('Signed out.');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+// ============================================================================
+// Page 1: Staged Uploads & Issue Submission
+// ============================================================================
+async function stageSelectedFiles(fileList) {
+  const files = Array.from(fileList || []);
+  for (const file of files) {
+    if (file.size > 25 * 1024 * 1024) {
+      showToast(`${file.name} exceeds 25 MB per-file limit.`);
+      continue;
+    }
+    try {
+      const { dataUrl, base64 } = await readFileAsBase64(file);
+      state.stagedFiles.push({
+        id: crypto.randomUUID(),
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        size: file.size,
+        base64,
+        previewUrl: isImageMime(file.type, file.name) ? dataUrl : '',
+      });
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+  renderStagedFiles();
+}
+
+function renderStagedFiles() {
+  if (state.stagedFiles.length === 0) {
+    els.stagedFilesContainer.classList.add('hidden');
+    els.stagedFilesContainer.innerHTML = '';
+    return;
+  }
+
+  els.stagedFilesContainer.classList.remove('hidden');
+  els.stagedFilesContainer.innerHTML = state.stagedFiles
+    .map((f) => {
+      const ext = (f.name.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
+      const thumbHtml = f.previewUrl
+        ? `<img src="${f.previewUrl}" alt="${escapeHtml(f.name)}" class="staged-thumb" />`
+        : `<div class="staged-thumb">${escapeHtml(ext)}</div>`;
+
+      return `
+        <div class="staged-file-card">
+          ${thumbHtml}
+          <div class="staged-file-meta">
+            <div class="staged-file-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
+            <div class="staged-file-size">${formatBytes(f.size)}</div>
+          </div>
+          <button type="button" class="remove-file-btn" data-remove-staged="${escapeHtml(f.id)}" aria-label="Remove ${escapeHtml(f.name)}">
+            ✕
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+async function handleReportIssueSubmit(e) {
+  e.preventDefault();
+  const platform = els.platformRadioMobile.checked ? 'Mobile App' : 'Website';
+  const description = els.descriptionInput.value.trim();
+  const evidenceLink = els.evidenceLinkInput.value.trim();
+
+  if (!description) {
+    els.descriptionInput.focus();
+    showToast('Please enter a description of the issue.');
+    return;
+  }
+
+  if (evidenceLink && !/^https?:\/\//i.test(evidenceLink)) {
+    els.evidenceLinkInput.focus();
+    showToast('Evidence link should start with http:// or https://');
+    return;
+  }
+
+  try {
+    els.submitIssueBtn.disabled = true;
+    els.submitIssueBtn.querySelector('span').textContent =
+      state.stagedFiles.length > 0
+        ? 'Uploading to Google Drive & Saving…'
+        : 'Saving to Google Drive…';
+    setSyncIndicator('syncing', 'Saving to Google Drive & Sheet…');
+
+    const payload = {
+      platform,
+      description,
+      evidenceLink,
+      files: state.stagedFiles.map((f) => ({
+        name: f.name,
+        mimeType: f.mimeType,
+        base64: f.base64,
+      })),
+    };
+
+    const res = await apiJson('/api/issues', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+
+    // Reset form cleanly
+    els.descriptionInput.value = '';
+    els.evidenceLinkInput.value = '';
+    els.platformRadioWebsite.checked = true;
+    updatePlatformCardSelection();
+    state.stagedFiles = [];
+    els.filesInput.value = '';
+    renderStagedFiles();
+
+    state.selectedIssueId = res.issue?.id || state.selectedIssueId;
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+
+    showToast(
+      `${res.issue?.issueCode || 'Issue'} saved to Google Drive & Spreadsheet!`,
+      'View Issue',
+      () => {
+        state.selectedIssueId = res.issue?.id;
+        state.mobileDetailOpen = true;
+        switchPage('issues');
+      }
+    );
+  } catch (err) {
+    setSyncIndicator('error', 'Save error');
+    showToast(err.message || 'Failed to save issue.');
+  } finally {
+    els.submitIssueBtn.disabled = false;
+    els.submitIssueBtn.querySelector('span').textContent = 'Submit Issue';
+  }
+}
+
+// ============================================================================
+// Page 2: Status Updates, Auto-Syncing Notes & Additional File Uploads
+// ============================================================================
+async function handleStatusChange(issueId, newStatus) {
+  const target = state.issues.find((i) => i.id === issueId);
+  if (!target || target.status === newStatus) return;
+
+  const prevStatus = target.status;
+  target.status = newStatus;
+  target.updatedAt = new Date().toISOString();
+  renderIssuesPage();
+  setSyncIndicator('syncing', 'Syncing status to Drive & Sheet…');
+
+  try {
+    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: newStatus }),
+    });
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast(`${target.issueCode} marked ${newStatus}`);
+  } catch (err) {
+    target.status = prevStatus;
+    renderIssuesPage();
+    setSyncIndicator('error', 'Sync error');
+    showToast(err.message);
+  }
+}
+
+async function handleAddNote(issueId, noteInputEl, submitBtnEl) {
+  const text = noteInputEl.value.trim();
+  if (!text) {
+    noteInputEl.focus();
+    return;
+  }
+
+  try {
+    submitBtnEl.disabled = true;
+    submitBtnEl.textContent = 'Saving & Syncing…';
+    setSyncIndicator('syncing', 'Syncing note to Drive & Sheet…');
+
+    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast('Note added and synced to Google Drive & Sheet.');
+  } catch (err) {
+    submitBtnEl.disabled = false;
+    submitBtnEl.textContent = 'Add Note';
+    setSyncIndicator('error', 'Sync error');
+    showToast(err.message);
+  }
+}
+
+async function handleAdditionalFilesOnIssue(issueId, fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  try {
+    setSyncIndicator('syncing', 'Uploading attachment to Google Drive…');
+    const encoded = [];
+    for (const file of files) {
+      const { base64 } = await readFileAsBase64(file);
+      encoded.push({
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        base64,
+      });
+    }
+    const res = await apiJson(
+      `/api/issues/${encodeURIComponent(issueId)}/attachments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ files: encoded }),
+      }
+    );
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast('Uploaded to Google Drive & updated Google Sheet.');
+  } catch (err) {
+    setSyncIndicator('error', 'Upload error');
+    showToast(err.message);
+  }
+}
+
+// ============================================================================
+// Rendering
+// ============================================================================
+function switchPage(page) {
+  state.activePage = page === 'issues' ? 'issues' : 'report';
+  renderAll();
+}
+
+function updatePlatformCardSelection() {
+  const isMobile = els.platformRadioMobile.checked;
+  els.platformCardWebsite.classList.toggle('selected', !isMobile);
+  els.platformCardMobile.classList.toggle('selected', isMobile);
+}
+
+function getFilteredIssues() {
+  const q = state.searchQuery.trim().toLowerCase();
+  return state.issues.filter((issue) => {
+    if (state.platformFilter !== 'All' && issue.platform !== state.platformFilter) {
+      return false;
+    }
+    if (state.statusFilter !== 'All' && issue.status !== state.statusFilter) {
+      return false;
+    }
+    if (q) {
+      const notesStr = (issue.notes || [])
+        .map((n) => `${n.text} ${n.authorName} ${n.authorEmail}`)
+        .join(' ');
+      const attStr = (issue.attachments || []).map((a) => a.name).join(' ');
+      const haystack = [
+        issue.issueCode,
+        issue.platform,
+        issue.status,
+        issue.description,
+        issue.evidenceLink,
+        issue.createdByEmail,
+        notesStr,
+        attStr,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderHeaderAndGate() {
+  els.navIssuesCount.textContent = String(state.issues.length);
+
+  els.navReportTab.classList.toggle('active', state.activePage === 'report');
+  els.navReportTab.setAttribute('aria-selected', String(state.activePage === 'report'));
+  els.navIssuesTab.classList.toggle('active', state.activePage === 'issues');
+  els.navIssuesTab.setAttribute('aria-selected', String(state.activePage === 'issues'));
+
+  if (!state.signedIn) {
+    els.headerSigninBtn.classList.remove('hidden');
+    els.userChip.classList.add('hidden');
+    els.openSheetBtn.classList.add('hidden');
+    els.manualSyncBtn.classList.add('hidden');
+    els.syncStatusPill.classList.add('hidden');
+    els.ssoGateSection.classList.remove('hidden');
+    els.authenticatedWorkspace.classList.add('hidden');
+    return;
+  }
+
+  els.headerSigninBtn.classList.add('hidden');
+  els.userChip.classList.remove('hidden');
+  els.manualSyncBtn.classList.remove('hidden');
+  els.syncStatusPill.classList.remove('hidden');
+  els.ssoGateSection.classList.add('hidden');
+  els.authenticatedWorkspace.classList.remove('hidden');
+
+  const email = state.user?.email || state.user?.displayName || 'Google User';
+  els.userEmailLabel.textContent = email;
+  const initial = (state.user?.displayName || email || 'G').trim().charAt(0).toUpperCase();
+  els.userAvatarFallback.textContent = initial;
+
+  if (state.user?.photoUrl) {
+    els.userAvatarImg.src = state.user.photoUrl;
+    els.userAvatarImg.classList.remove('hidden');
+    els.userAvatarFallback.classList.add('hidden');
+  } else {
+    els.userAvatarImg.classList.add('hidden');
+    els.userAvatarFallback.classList.remove('hidden');
+  }
+
+  if (state.spreadsheetUrl) {
+    els.openSheetBtn.href = state.spreadsheetUrl;
+    els.openSheetBtn.classList.remove('hidden');
+  } else {
+    els.openSheetBtn.classList.add('hidden');
+  }
+
+  els.pageReport.classList.toggle('hidden', state.activePage !== 'report');
+  els.pageSearch.classList.toggle('hidden', state.activePage !== 'issues');
+}
+
+function renderIssuesPage() {
+  // Counts across current platform filter
+  const platformScoped = state.issues.filter(
+    (i) => state.platformFilter === 'All' || i.platform === state.platformFilter
+  );
+  els.countAll.textContent = String(platformScoped.length);
+  els.countOpen.textContent = String(
+    platformScoped.filter((i) => i.status === 'Open').length
+  );
+  els.countProgress.textContent = String(
+    platformScoped.filter((i) => i.status === 'In Progress').length
+  );
+  els.countUnresolved.textContent = String(
+    platformScoped.filter((i) => i.status === 'Unresolved').length
+  );
+  els.countResolved.textContent = String(
+    platformScoped.filter((i) => i.status === 'Resolved').length
+  );
+
+  els.statusFilterBar.querySelectorAll('.filter-chip').forEach((chip) => {
+    chip.classList.toggle(
+      'active',
+      chip.getAttribute('data-filter-status') === state.statusFilter
+    );
+  });
+
+  const filtered = getFilteredIssues();
+
+  if (filtered.length === 0) {
+    els.emptyState.classList.remove('hidden');
+    els.issuesWorkspace.classList.add('hidden');
+    if (state.issues.length === 0) {
+      els.emptyStateTitle.textContent = 'No CDK issues logged yet';
+      els.emptyStateSubtitle.textContent =
+        'Use the Report Issue tab to log your first CDK Website or Mobile App issue.';
+    } else {
+      els.emptyStateTitle.textContent = 'No matching issues found';
+      els.emptyStateSubtitle.textContent =
+        'Try adjusting your search keywords, platform filter, or status filter.';
+    }
+    return;
+  }
+
+  els.emptyState.classList.add('hidden');
+  els.issuesWorkspace.classList.remove('hidden');
+  els.issuesWorkspace.classList.toggle('mobile-detail-open', state.mobileDetailOpen);
+
+  if (!filtered.some((i) => i.id === state.selectedIssueId)) {
+    state.selectedIssueId = filtered[0].id;
+  }
+
+  els.issuesListPane.innerHTML = filtered
+    .map((issue) => {
+      const isSelected = issue.id === state.selectedIssueId;
+      const notesLen = (issue.notes || []).length;
+      const attsLen = (issue.attachments || []).length;
+      return `
+        <button
+          type="button"
+          class="issue-list-card ${isSelected ? 'selected' : ''}"
+          data-select-issue="${escapeHtml(issue.id)}"
+        >
+          <div class="issue-card-top">
+            <div class="issue-code-group">
+              <span class="issue-code">${escapeHtml(issue.issueCode)}</span>
+              <span class="platform-tag">${escapeHtml(issue.platform)}</span>
+            </div>
+            <span class="status-badge" data-status="${escapeHtml(issue.status)}">${escapeHtml(issue.status)}</span>
+          </div>
+          <p class="issue-card-desc">${escapeHtml(issue.description)}</p>
+          <div class="issue-card-meta">
+            <span>${escapeHtml(formatRelativeTime(issue.updatedAt || issue.createdAt))}</span>
+            <span class="issue-card-counts">
+              ${attsLen > 0 ? `<span>📎 ${attsLen}</span>` : ''}
+              <span>💬 ${notesLen} ${notesLen === 1 ? 'note' : 'notes'}</span>
+            </span>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+
+  const selected =
+    filtered.find((i) => i.id === state.selectedIssueId) || filtered[0];
+  renderIssueDetail(selected);
+}
+
+function renderIssueDetail(issue) {
+  if (!issue) {
+    els.issueDetailContent.innerHTML = '';
+    return;
+  }
+
+  const statusButtonsHtml = STATUS_OPTIONS.map((st) => {
+    const active = issue.status === st ? 'active' : '';
+    return `
+      <button
+        type="button"
+        class="status-action-btn ${active}"
+        data-status="${escapeHtml(st)}"
+        data-change-status="${escapeHtml(st)}"
+      >
+        <span class="dot"></span>
+        <span>${escapeHtml(st)}</span>
+      </button>
+    `;
+  }).join('');
+
+  const evidenceHtml = issue.evidenceLink
+    ? `
+      <div class="detail-section">
+        <h3 class="detail-section-title">Evidence Link</h3>
+        <a
+          href="${escapeHtml(issue.evidenceLink)}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="evidence-link-box"
+        >
+          <span>🔗 ${escapeHtml(issue.evidenceLink)}</span>
+        </a>
+      </div>
+    `
+    : '';
+
+  const attachments = Array.isArray(issue.attachments) ? issue.attachments : [];
+  const attachmentsCardsHtml = attachments
+    .map((att) => {
+      const localPreviewUrl = att.driveFileId
+        ? `/api/attachments/${encodeURIComponent(att.driveFileId)}`
+        : '';
+      const driveLink =
+        att.webViewLink ||
+        (att.driveFileId
+          ? `https://drive.google.com/file/d/${encodeURIComponent(att.driveFileId)}/view`
+          : '#');
+      const isImg = isImageMime(att.mimeType, att.name);
+      const ext = (att.name.split('.').pop() || 'DOC').toUpperCase().slice(0, 5);
+
+      const previewInner =
+        isImg && localPreviewUrl
+          ? `<img src="${escapeHtml(localPreviewUrl)}" alt="${escapeHtml(att.name)}" loading="lazy" />`
+          : `<span class="attachment-doc-badge">${escapeHtml(ext)}</span>`;
+
+      return `
+        <div class="attachment-card">
+          <div
+            class="attachment-preview"
+            data-preview-url="${escapeHtml(isImg ? localPreviewUrl : driveLink)}"
+            data-preview-is-img="${isImg ? '1' : '0'}"
+            data-preview-name="${escapeHtml(att.name)}"
+            data-preview-drive="${escapeHtml(driveLink)}"
+          >
+            ${previewInner}
+          </div>
+          <div class="attachment-footer">
+            <div class="attachment-name" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</div>
+            <a href="${escapeHtml(driveLink)}" target="_blank" rel="noopener noreferrer" class="attachment-drive-link">
+              Open in Google Drive ↗
+            </a>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const notes = Array.isArray(issue.notes) ? issue.notes : [];
+  const notesListHtml =
+    notes.length === 0
+      ? `<p style="margin: 0 0 12px; font-size: 0.86rem; color: var(--ink-muted);">No notes yet. Add a note below — it will sync automatically to Google Drive and your Google Spreadsheet.</p>`
+      : `
+        <div class="notes-list">
+          ${notes
+            .map(
+              (n) => `
+            <div class="note-item">
+              <div class="note-meta">
+                <span class="note-author">${escapeHtml(n.authorName || n.authorEmail || 'User')}</span>
+                <span>${escapeHtml(formatDateTime(n.createdAt))}</span>
+              </div>
+              <p class="note-text">${escapeHtml(n.text)}</p>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `;
+
+  els.issueDetailContent.innerHTML = `
+    <div class="detail-header">
+      <div>
+        <div class="detail-id-row">
+          <span class="detail-code">${escapeHtml(issue.issueCode)}</span>
+          <span class="platform-tag">CDK ${escapeHtml(issue.platform)}</span>
+          <span class="status-badge" data-status="${escapeHtml(issue.status)}">${escapeHtml(issue.status)}</span>
+        </div>
+        <div class="detail-timestamps">
+          Reported ${escapeHtml(formatDateTime(issue.createdAt))}
+          ${issue.createdByEmail ? ` by ${escapeHtml(issue.createdByEmail)}` : ''}
+        </div>
+      </div>
+
+      <div>
+        <input
+          type="file"
+          id="detail-extra-file-input"
+          class="hidden"
+          multiple
+          accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.log,.json,.har,.zip"
+        />
+        <button type="button" id="detail-upload-more-btn" class="secondary-btn">
+          + Attach File
+        </button>
+      </div>
+    </div>
+
+    <div class="detail-section">
+      <h3 class="detail-section-title">Update Issue Status</h3>
+      <div class="status-action-grid" role="group" aria-label="Mark Issue Status">
+        ${statusButtonsHtml}
+      </div>
+    </div>
+
+    <div class="detail-section">
+      <h3 class="detail-section-title">Issue Description</h3>
+      <p class="detail-description-box">${escapeHtml(issue.description)}</p>
+    </div>
+
+    ${evidenceHtml}
+
+    ${
+      attachments.length > 0
+        ? `
+      <div class="detail-section">
+        <h3 class="detail-section-title">Uploaded Images &amp; Documents (${attachments.length})</h3>
+        <div class="attachments-grid">
+          ${attachmentsCardsHtml}
+        </div>
+      </div>
+    `
+        : ''
+    }
+
+    <div class="detail-section">
+      <h3 class="detail-section-title">Issue Notes (${notes.length})</h3>
+      ${notesListHtml}
+      <div class="note-composer">
+        <textarea
+          id="detail-new-note-input"
+          class="textarea-input"
+          placeholder="Add a troubleshooting update, CDK support ticket number, or resolution note..."
+        ></textarea>
+        <div class="note-composer-actions">
+          <span style="font-size: 0.77rem; color: var(--ink-muted);">
+            Syncs automatically to Google Drive &amp; Google Sheets
+          </span>
+          <button type="button" id="detail-add-note-btn" class="primary-btn">
+            Add Note
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Wire detail interactive handlers
+  els.issueDetailContent
+    .querySelectorAll('[data-change-status]')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handleStatusChange(issue.id, btn.getAttribute('data-change-status'));
+      });
+    });
+
+  const noteInput = document.getElementById('detail-new-note-input');
+  const noteBtn = document.getElementById('detail-add-note-btn');
+  if (noteBtn && noteInput) {
+    noteBtn.addEventListener('click', () =>
+      handleAddNote(issue.id, noteInput, noteBtn)
+    );
+    noteInput.addEventListener('keydown', (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+        ev.preventDefault();
+        handleAddNote(issue.id, noteInput, noteBtn);
+      }
+    });
+  }
+
+  const extraFileBtn = document.getElementById('detail-upload-more-btn');
+  const extraFileInput = document.getElementById('detail-extra-file-input');
+  if (extraFileBtn && extraFileInput) {
+    extraFileBtn.addEventListener('click', () => extraFileInput.click());
+    extraFileInput.addEventListener('change', () => {
+      handleAdditionalFilesOnIssue(issue.id, extraFileInput.files);
+    });
+  }
+
+  els.issueDetailContent
+    .querySelectorAll('[data-preview-url]')
+    .forEach((card) => {
+      card.addEventListener('click', () => {
+        const isImg = card.getAttribute('data-preview-is-img') === '1';
+        const url = card.getAttribute('data-preview-url');
+        const name = card.getAttribute('data-preview-name');
+        const drive = card.getAttribute('data-preview-drive');
+        if (isImg && url) {
+          els.lightboxImg.src = url;
+          els.lightboxFilename.textContent = name || '';
+          els.lightboxDriveLink.href = drive || url;
+          els.lightbox.classList.remove('hidden');
+        } else if (drive && drive !== '#') {
+          window.open(drive, '_blank', 'noopener');
+        }
+      });
+    });
+}
+
+function renderAll() {
+  renderHeaderAndGate();
+  if (state.signedIn && state.activePage === 'issues') {
+    renderIssuesPage();
+  }
+}
+
+// ============================================================================
+// Event Listeners & Automatic App-Open Sync Hooks
+// ============================================================================
+els.navReportTab.addEventListener('click', () => switchPage('report'));
+els.navIssuesTab.addEventListener('click', () => switchPage('issues'));
+
+els.headerSigninBtn.addEventListener('click', handleGoogleSignIn);
+els.gateSigninBtn.addEventListener('click', handleGoogleSignIn);
+els.signoutBtn.addEventListener('click', handleSignOut);
+els.manualSyncBtn.addEventListener('click', () => syncOnAppOpenOrResume(true));
+
+els.platformRadioWebsite.addEventListener('change', updatePlatformCardSelection);
+els.platformRadioMobile.addEventListener('change', updatePlatformCardSelection);
+
+els.uploadFilesBtn.addEventListener('click', () => els.filesInput.click());
+els.filesInput.addEventListener('change', () => {
+  stageSelectedFiles(els.filesInput.files);
+  els.filesInput.value = '';
+});
+
+els.uploadDropzone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  els.uploadDropzone.classList.add('dragover');
+});
+els.uploadDropzone.addEventListener('dragleave', () => {
+  els.uploadDropzone.classList.remove('dragover');
+});
+els.uploadDropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  els.uploadDropzone.classList.remove('dragover');
+  if (e.dataTransfer?.files?.length) {
+    stageSelectedFiles(e.dataTransfer.files);
+  }
+});
+
+els.stagedFilesContainer.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-remove-staged]');
+  if (!btn) return;
+  const id = btn.getAttribute('data-remove-staged');
+  state.stagedFiles = state.stagedFiles.filter((f) => f.id !== id);
+  renderStagedFiles();
+});
+
+els.reportForm.addEventListener('submit', handleReportIssueSubmit);
+
+els.searchInput.addEventListener('input', () => {
+  state.searchQuery = els.searchInput.value;
+  renderIssuesPage();
+});
+
+els.platformFilterSelect.addEventListener('change', () => {
+  state.platformFilter = els.platformFilterSelect.value;
+  renderIssuesPage();
+});
+
+els.statusFilterBar.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-filter-status]');
+  if (!chip) return;
+  state.statusFilter = chip.getAttribute('data-filter-status') || 'All';
+  renderIssuesPage();
+});
+
+els.issuesListPane.addEventListener('click', (e) => {
+  const card = e.target.closest('[data-select-issue]');
+  if (!card) return;
+  state.selectedIssueId = card.getAttribute('data-select-issue');
+  state.mobileDetailOpen = true;
+  renderIssuesPage();
+});
+
+els.mobileBackBtn.addEventListener('click', () => {
+  state.mobileDetailOpen = false;
+  renderIssuesPage();
+});
+
+els.lightboxCloseBtn.addEventListener('click', () => {
+  els.lightbox.classList.add('hidden');
+  els.lightboxImg.src = '';
+});
+els.lightbox.addEventListener('click', (e) => {
+  if (e.target === els.lightbox) {
+    els.lightbox.classList.add('hidden');
+    els.lightboxImg.src = '';
+  }
+});
+
+// Automatic Multi-Device Sync on Every Open, Tab Focus, Page Show & Reconnect
+document.addEventListener('DOMContentLoaded', () => {
+  syncOnAppOpenOrResume(true);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    syncOnAppOpenOrResume(false);
+  }
+});
+
+window.addEventListener('focus', () => {
+  syncOnAppOpenOrResume(false);
+});
+
+window.addEventListener('pageshow', () => {
+  syncOnAppOpenOrResume(false);
+});
+
+window.addEventListener('online', () => {
+  syncOnAppOpenOrResume(true);
+});
+
+</script>
+</body>
+</html>
