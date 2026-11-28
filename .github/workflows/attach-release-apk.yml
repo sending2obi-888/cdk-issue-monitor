@@ -1,0 +1,30 @@
+name: Attach Release APK
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  attach-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Attach APK to GitHub Release Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -f releases/cdk-issue-monitor.apk ]; then
+            exit 0
+          fi
+          TARGET_TAG=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -n "$TARGET_TAG" ]; then
+            gh release upload "$TARGET_TAG" releases/cdk-issue-monitor.apk --clobber
+          fi
