@@ -276,6 +276,31 @@ function gasUpdateIssueStatus(issueId, newStatus) {
   };
 }
 
+function gasUpdateIssuePlatform(issueId, newPlatform) {
+  const folders = ensureDriveFolders_();
+  const state = readOrInitDb_(folders.rootFolder, folders.attFolder);
+  const now = new Date().toISOString();
+
+  const target = (state.db.issues || []).find(function (i) {
+    return i.id === issueId;
+  });
+  if (!target) throw new Error('Issue not found');
+
+  target.platform = newPlatform === 'Mobile App' ? 'Mobile App' : 'Website';
+  target.updatedAt = now;
+
+  ensureAndSyncSpreadsheet_(folders.rootFolder, state.db);
+  saveDb_(state.file, state.db);
+
+  return {
+    ok: true,
+    issue: target,
+    issues: state.db.issues,
+    spreadsheetUrl: state.db.spreadsheetUrl,
+    syncedAt: state.db.updatedAt,
+  };
+}
+
 function gasAddIssueNote(issueId, noteText) {
   const email = getCurrentUserEmail_();
   const folders = ensureDriveFolders_();

@@ -379,6 +379,37 @@ class CdkSyncService extends ChangeNotifier {
     }
   }
 
+  Future<void> updateIssuePlatform(String issueId, String newPlatform) async {
+    final idx = _issues.indexWhere((i) => i.id == issueId);
+    if (idx < 0 || _issues[idx].platform == newPlatform) return;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    _issues[idx] = _issues[idx].copyWith(
+      platform: newPlatform,
+      updatedAt: nowIso,
+    );
+    notifyListeners();
+
+    try {
+      final res = await http
+          .patch(
+            Uri.parse(
+                '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/platform'),
+            headers: _jsonHeaders(),
+            body: jsonEncode({'platform': newPlatform}),
+          )
+          .timeout(const Duration(seconds: 25));
+      if (res.statusCode == 200) {
+        _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
+      }
+    } catch (_) {
+      if (!kIsWeb && _accessToken.isNotEmpty) {
+        await _syncDirectlyWithBearerToken();
+      }
+    }
+    await _saveAndroidLocalStore();
+    notifyListeners();
+  }
+
   Future<void> updateIssueStatus(String issueId, String newStatus) async {
     final idx = _issues.indexWhere((i) => i.id == issueId);
     if (idx < 0) return;

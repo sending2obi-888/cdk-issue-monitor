@@ -453,6 +453,42 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
             ),
             const Divider(height: 28),
 
+            // Target Platform Switcher: Website vs Mobile App
+            Text(
+              'TARGET PLATFORM',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: ['Website', 'Mobile App'].map((pl) {
+                final active = issue.platform == pl;
+                return ChoiceChip(
+                  avatar: Icon(
+                    pl == 'Website'
+                        ? Icons.desktop_windows_rounded
+                        : Icons.smartphone_rounded,
+                    size: 16,
+                  ),
+                  label: Text('CDK $pl'),
+                  selected: active,
+                  onSelected: (_) {
+                    if (_platformFilter != 'All' && _platformFilter != pl) {
+                      setState(() => _platformFilter = 'All');
+                    }
+                    CdkSyncService.instance.updateIssuePlatform(issue.id, pl);
+                  },
+                );
+              }).toList(),
+            ),
+            const Divider(height: 28),
+
             // Status Selector: Open, In Progress, Unresolved, Resolved
             Text(
               'MARK ISSUE STATUS',

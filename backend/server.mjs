@@ -9,6 +9,7 @@ import {
   deleteIssueLocal,
   getIssueById,
   listAllIssues,
+  updateIssuePlatformLocal,
   updateIssueStatusLocal,
 } from './db.mjs';
 import {
@@ -328,9 +329,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 8. Issue-specific routes: Status update, Note addition, Attachment addition, Delete
+    // 8. Issue-specific routes: Platform update, Status update, Note addition, Attachment addition, Delete
     const issueRouteMatch = pathname.match(
-      /^\/api\/issues\/([a-zA-Z0-9_-]+)(?:\/(status|notes|attachments))?$/
+      /^\/api\/issues\/([a-zA-Z0-9_-]+)(?:\/(status|platform|notes|attachments))?$/
     );
     if (issueRouteMatch) {
       const issueId = issueRouteMatch[1];
@@ -343,6 +344,25 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         sendJson(res, 200, { ok: true, issue });
+        return;
+      }
+
+      if ((req.method === 'PATCH' || req.method === 'POST') && subAction === 'platform') {
+        const body = await readJsonBody(req);
+        const updated = updateIssuePlatformLocal(issueId, body.platform);
+        if (!updated) {
+          sendJson(res, 404, { ok: false, error: 'Issue not found.' });
+          return;
+        }
+        const syncRes = await syncAllWithGoogleDrive({ bearerToken: bearer });
+        const status = await getAuthAndSyncStatus();
+        sendJson(res, 200, {
+          ok: true,
+          issue: getIssueById(issueId),
+          issues: listAllIssues(),
+          sync: syncRes,
+          ...status,
+        });
         return;
       }
 

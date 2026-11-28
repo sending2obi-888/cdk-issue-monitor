@@ -289,6 +289,17 @@ function handleStandaloneApi(url, options = {}) {
     return { ok: true, issue: created, ...store, syncedAt: store.lastSyncedAt };
   }
 
+  const platformMatch = url.match(/^\/api\/issues\/([^/]+)\/platform$/);
+  if (platformMatch) {
+    const id = decodeURIComponent(platformMatch[1]);
+    const target = store.issues.find((i) => i.id === id);
+    if (!target) throw new Error('Issue not found.');
+    target.platform = body.platform === 'Mobile App' ? 'Mobile App' : 'Website';
+    target.updatedAt = new Date().toISOString();
+    writeStandaloneStore(store);
+    return { ok: true, issue: target, ...store, syncedAt: store.lastSyncedAt };
+  }
+
   const statusMatch = url.match(/^\/api\/issues\/([^/]+)\/status$/);
   if (statusMatch) {
     const id = decodeURIComponent(statusMatch[1]);
@@ -366,6 +377,14 @@ async function apiJson(url, options = {}) {
     }
     if (url === '/api/issues' && method === 'POST') {
       return callGas('gasCreateIssue', body);
+    }
+    const platformM = url.match(/^\/api\/issues\/([^/]+)\/platform$/);
+    if (platformM) {
+      return callGas(
+        'gasUpdateIssuePlatform',
+        decodeURIComponent(platformM[1]),
+        body.platform
+      );
     }
     const statusM = url.match(/^\/api\/issues\/([^/]+)\/status$/);
     if (statusM) {
@@ -654,6 +673,36 @@ async function handleReportIssueSubmit(e) {
 // ============================================================================
 // Page 2: Status Updates, Auto-Syncing Notes & Additional File Uploads
 // ============================================================================
+async function handlePlatformChange(issueId, newPlatform) {
+  const target = state.issues.find((i) => i.id === issueId);
+  if (!target || target.platform === newPlatform) return;
+
+  const prevPlatform = target.platform;
+  target.platform = newPlatform;
+  target.updatedAt = new Date().toISOString();
+  if (state.platformFilter !== 'All' && state.platformFilter !== newPlatform) {
+    state.platformFilter = 'All';
+    els.platformFilterSelect.value = 'All';
+  }
+  renderIssuesPage();
+  setSyncIndicator('syncing', 'Syncing platform to Drive & Sheet…');
+
+  try {
+    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/platform`, {
+      method: 'PATCH',
+      body: JSON.stringify({ platform: newPlatform }),
+    });
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast(`${target.issueCode} target platform changed to CDK ${newPlatform}`);
+  } catch (err) {
+    target.platform = prevPlatform;
+    renderIssuesPage();
+    setSyncIndicator('error', 'Sync error');
+    showToast(err.message);
+  }
+}
+
 async function handleStatusChange(issueId, newStatus) {
   const target = state.issues.find((i) => i.id === issueId);
   if (!target || target.status === newStatus) return;
@@ -1055,6 +1104,26 @@ function renderIssueDetail(issue) {
     </div>
 
     <div class="detail-section">
+      <h3 class="detail-section-title">Target Platform</h3>
+      <div class="platform-action-grid" role="group" aria-label="Change Target Platform">
+        <button
+          type="button"
+          class="platform-action-btn ${issue.platform === 'Website' ? 'active' : ''}"
+          data-change-platform="Website"
+        >
+          <span>🖥️ CDK Website</span>
+        </button>
+        <button
+          type="button"
+          class="platform-action-btn ${issue.platform === 'Mobile App' ? 'active' : ''}"
+          data-change-platform="Mobile App"
+        >
+          <span>📱 CDK Mobile App</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="detail-section">
       <h3 class="detail-section-title">Update Issue Status</h3>
       <div class="status-action-grid" role="group" aria-label="Mark Issue Status">
         ${statusButtonsHtml}
@@ -1103,6 +1172,14 @@ function renderIssueDetail(issue) {
   `;
 
   // Wire detail interactive handlers
+  els.issueDetailContent
+    .querySelectorAll('[data-change-platform]')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handlePlatformChange(issue.id, btn.getAttribute('data-change-platform'));
+      });
+    });
+
   els.issueDetailContent
     .querySelectorAll('[data-change-status]')
     .forEach((btn) => {

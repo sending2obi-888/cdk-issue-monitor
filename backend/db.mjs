@@ -199,6 +199,19 @@ export function updateIssueStatusLocal(id, newStatus) {
   return getIssueById(id);
 }
 
+export function updateIssuePlatformLocal(id, newPlatform) {
+  const existing = getIssueById(id);
+  if (!existing) return null;
+  const cleanPlatform = normalizePlatform(newPlatform);
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE issues
+     SET platform = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(cleanPlatform, now, id);
+  return getIssueById(id);
+}
+
 export function addIssueNoteLocal(id, { text, authorEmail = '', authorName = '' }) {
   const existing = getIssueById(id);
   if (!existing) return null;

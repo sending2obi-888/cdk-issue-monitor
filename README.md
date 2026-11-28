@@ -27,6 +27,7 @@ Includes **both** a responsive Web Application (PWA + ready-to-deploy Google App
    - **Upload Images or Documents**: Multi-file upload button (with drag-and-drop on desktop/web and native system file picker on Android/Chromebook)
 6. **Page 2 — Search & View Issues**
    - Instant full-text search across Issue IDs, descriptions, notes, platforms, statuses, links, and filenames, paired with platform and status filter chips.
+   - Change any issue's **Target Platform** between **CDK Website** and **CDK Mobile App** at any time after initial entry, with automatic sync to Google Drive and Google Sheets.
    - One-click status updates to mark any issue **`Open`**, **`In Progress`**, **`Unresolved`**, or **`Resolved`** with immediate Google Drive & Google Sheets sync.
    - **Issue Notes**: Chronological notes feed with an inline note composer that syncs every new note automatically to Google Drive and the user's Google Spreadsheet.
 
