@@ -1,4 +1,5 @@
 const STATUS_OPTIONS = ['Open', 'In Progress', 'Unresolved', 'Resolved'];
+const LAST_PLATFORM_KEY = 'cdk_issue_monitor_last_platform_v1';
 
 const state = {
   signedIn: false,
@@ -14,6 +15,7 @@ const state = {
   searchQuery: '',
   platformFilter: 'All',
   statusFilter: 'All',
+  userChangedPlatformInDraft: false,
   stagedFiles: [], // { id, name, mimeType, size, base64, previewUrl }
 };
 
@@ -883,6 +885,16 @@ if (syncChannel) {
 // ============================================================================
 // Sync & Auth Lifecycle
 // ============================================================================
+function setReportPlatformSelection(platform) {
+  const isMobile = platform === 'Mobile App';
+  els.platformRadioMobile.checked = isMobile;
+  els.platformRadioWebsite.checked = !isMobile;
+  updatePlatformCardSelection();
+  try {
+    localStorage.setItem(LAST_PLATFORM_KEY, isMobile ? 'Mobile App' : 'Website');
+  } catch {}
+}
+
 function applyServerState(data) {
   if (typeof data.signedIn === 'boolean') {
     state.signedIn = data.signedIn;
@@ -908,6 +920,9 @@ function applyServerState(data) {
       state.selectedIssueId = state.issues[0]?.id || null;
     } else if (!state.selectedIssueId && state.issues.length > 0) {
       state.selectedIssueId = state.issues[0].id;
+    }
+    if (!state.userChangedPlatformInDraft && state.issues.length > 0) {
+      setReportPlatformSelection(state.issues[0].platform);
     }
   }
   renderAll();
@@ -1092,11 +1107,11 @@ async function handleReportIssueSubmit(e) {
       body: JSON.stringify(payload),
     });
 
-    // Reset form cleanly
+    // Reset form fields while defaulting next issue to the platform just used
     els.descriptionInput.value = '';
     els.evidenceLinkInput.value = '';
-    els.platformRadioWebsite.checked = true;
-    updatePlatformCardSelection();
+    state.userChangedPlatformInDraft = false;
+    setReportPlatformSelection(platform);
     state.stagedFiles = [];
     els.filesInput.value = '';
     renderStagedFiles();
@@ -1702,8 +1717,14 @@ els.gateSigninBtn.addEventListener('click', handleGoogleSignIn);
 els.signoutBtn.addEventListener('click', handleSignOut);
 els.manualSyncBtn.addEventListener('click', () => syncOnAppOpenOrResume(true));
 
-els.platformRadioWebsite.addEventListener('change', updatePlatformCardSelection);
-els.platformRadioMobile.addEventListener('change', updatePlatformCardSelection);
+els.platformRadioWebsite.addEventListener('change', () => {
+  state.userChangedPlatformInDraft = true;
+  updatePlatformCardSelection();
+});
+els.platformRadioMobile.addEventListener('change', () => {
+  state.userChangedPlatformInDraft = true;
+  updatePlatformCardSelection();
+});
 
 els.uploadFilesBtn.addEventListener('click', () => els.filesInput.click());
 els.filesInput.addEventListener('change', () => {
@@ -1779,6 +1800,12 @@ els.lightbox.addEventListener('click', (e) => {
 
 // Automatic Multi-Device Sync on Every Open, Tab Focus, Page Show & Reconnect
 document.addEventListener('DOMContentLoaded', () => {
+  try {
+    const savedLastPlat = localStorage.getItem(LAST_PLATFORM_KEY);
+    if (savedLastPlat === 'Mobile App' || savedLastPlat === 'Website') {
+      setReportPlatformSelection(savedLastPlat);
+    }
+  } catch {}
   syncOnAppOpenOrResume(true);
 });
 

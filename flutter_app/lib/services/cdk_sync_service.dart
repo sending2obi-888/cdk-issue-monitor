@@ -79,6 +79,7 @@ class CdkSyncService extends ChangeNotifier {
   String _spreadsheetUrl = '';
   String _spreadsheetId = '';
   int _nextIssueNumber = 1001;
+  String _lastUsedPlatform = '';
   Map<String, String> _deletedIssueIds = <String, String>{};
   DateTime? _lastSyncedAt;
   String? _lastError;
@@ -97,6 +98,17 @@ class CdkSyncService extends ChangeNotifier {
   DateTime? get lastSyncedAt => _lastSyncedAt;
   String? get lastError => _lastError;
   List<CdkIssue> get issues => List<CdkIssue>.unmodifiable(_issues);
+
+  /// Defaults to the target platform chosen on the most recent issue (or saved preference).
+  String get defaultNextPlatform {
+    if (_issues.isNotEmpty) {
+      return _issues.first.platform;
+    }
+    if (_lastUsedPlatform == 'Mobile App' || _lastUsedPlatform == 'Website') {
+      return _lastUsedPlatform;
+    }
+    return 'Website';
+  }
 
   String get apiBaseUrl {
     if (kIsWeb) {
@@ -224,6 +236,7 @@ class CdkSyncService extends ChangeNotifier {
       _userEmail = (map['userEmail'] ?? '').toString();
       _userName = (map['userName'] ?? '').toString();
       _nextIssueNumber = (map['nextIssueNumber'] as num?)?.toInt() ?? 1001;
+      _lastUsedPlatform = (map['lastUsedPlatform'] ?? '').toString();
       if (map['deletedIssueIds'] is Map) {
         _deletedIssueIds = (map['deletedIssueIds'] as Map).map(
           (k, v) => MapEntry(k.toString(), v.toString()),
@@ -252,6 +265,7 @@ class CdkSyncService extends ChangeNotifier {
         'userEmail': _userEmail,
         'userName': _userName,
         'nextIssueNumber': _nextIssueNumber,
+        'lastUsedPlatform': defaultNextPlatform,
         'deletedIssueIds': _deletedIssueIds,
         'updatedAt': DateTime.now().toUtc().toIso8601String(),
         'issues': _issues.map((e) => e.toJson()).toList(),

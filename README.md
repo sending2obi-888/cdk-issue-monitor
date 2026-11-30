@@ -21,7 +21,7 @@ Includes **both** a responsive Web Application (PWA + ready-to-deploy Google App
    - Automatically pulls and conflict-free merges remote changes from Google Drive every time the app is opened, focused, resumed (`visibilitychange`, `focus`, `pageshow`, `online` on Web; `AppLifecycleState.resumed` on Flutter Android/Chromebook), or mutated.
    - Preserves notes and attachments added concurrently across phones, tablets, Chromebooks, and desktops.
 5. **Page 1 — Report Issue**
-   - **Target Platform**: Choose between **CDK Website** or **CDK Mobile App**
+   - **Target Platform**: Choose between **CDK Website** or **CDK Mobile App** (automatically defaults to the platform chosen on your last issue while allowing you to switch anytime)
    - **Description of the Issue**: Detailed multi-line description field
    - **Link to Evidence of the Issue**: External URL field for affected CDK URLs, screen recordings, or tickets
    - **Upload Images or Documents**: Multi-file upload button (with drag-and-drop on desktop/web and native system file picker on Android/Chromebook)

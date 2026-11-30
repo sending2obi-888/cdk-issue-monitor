@@ -20,12 +20,29 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
   final _descCtrl = TextEditingController();
   final _linkCtrl = TextEditingController();
 
-  String _platform = 'Website'; // 'Website' | 'Mobile App'
+  late String _platform; // 'Website' | 'Mobile App'
+  bool _userChangedPlatformInDraft = false;
   final List<StagedUploadFile> _stagedFiles = <StagedUploadFile>[];
   bool _submitting = false;
 
   @override
+  void initState() {
+    super.initState();
+    _platform = CdkSyncService.instance.defaultNextPlatform;
+    CdkSyncService.instance.addListener(_onSyncChanged);
+  }
+
+  void _onSyncChanged() {
+    if (!mounted || _userChangedPlatformInDraft || _submitting) return;
+    final nextDefault = CdkSyncService.instance.defaultNextPlatform;
+    if (_platform != nextDefault) {
+      setState(() => _platform = nextDefault);
+    }
+  }
+
+  @override
   void dispose() {
+    CdkSyncService.instance.removeListener(_onSyncChanged);
     _descCtrl.dispose();
     _linkCtrl.dispose();
     super.dispose();
@@ -51,8 +68,9 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
     setState(() => _submitting = true);
 
     try {
+      final chosenPlatform = _platform;
       final created = await CdkSyncService.instance.submitNewIssue(
-        platform: _platform,
+        platform: chosenPlatform,
         description: _descCtrl.text.trim(),
         evidenceLink: _linkCtrl.text.trim(),
         files: List<StagedUploadFile>.from(_stagedFiles),
@@ -62,7 +80,9 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
       _descCtrl.clear();
       _linkCtrl.clear();
       setState(() {
-        _platform = 'Website';
+        // Default next issue to the platform used in this issue while allowing changes
+        _platform = created.platform;
+        _userChangedPlatformInDraft = false;
         _stagedFiles.clear();
       });
 
@@ -145,16 +165,20 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                                 subtitle: 'Browser portal & desktop DMS modules',
                                 icon: Icons.desktop_windows_rounded,
                                 selected: _platform == 'Website',
-                                onTap: () =>
-                                    setState(() => _platform = 'Website'),
+                                onTap: () => setState(() {
+                                  _platform = 'Website';
+                                  _userChangedPlatformInDraft = true;
+                                }),
                               ),
                               _PlatformChoiceCard(
                                 title: 'CDK Mobile App',
                                 subtitle: 'iOS & Android mobile app workflows',
                                 icon: Icons.smartphone_rounded,
                                 selected: _platform == 'Mobile App',
-                                onTap: () =>
-                                    setState(() => _platform = 'Mobile App'),
+                                onTap: () => setState(() {
+                                  _platform = 'Mobile App';
+                                  _userChangedPlatformInDraft = true;
+                                }),
                               ),
                             ];
                             if (wide) {
