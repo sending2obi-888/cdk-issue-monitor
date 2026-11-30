@@ -22,7 +22,8 @@ Includes **both** a responsive Web Application (PWA + ready-to-deploy Google App
    - Preserves notes and attachments added concurrently across phones, tablets, Chromebooks, and desktops.
 5. **Page 1 — Report Issue**
    - **Target Platform**: Choose between **CDK Website** or **CDK Mobile App** (automatically defaults to the platform chosen on your last issue while allowing you to switch anytime)
-   - **Description of the Issue**: Detailed multi-line description field
+   - **Description of the Issue**: Detailed single-ticket description field
+   - **Multi-Issue Bulk Input (Google Gemini)**: General multi-line text field where users can describe multiple issues in prose or enter sequentially numbered issues (`1. ... 2. ... 3. ...`). Requests Google Gemini OAuth permission (`generative-language.retriever` + `cloud-platform`) for the signed-in Gmail account (zero API keys), parses them into separate tickets, and scrubs all leading sequential issue numbers.
    - **Link to Evidence of the Issue**: External URL field for affected CDK URLs, screen recordings, or tickets
    - **Upload Images or Documents**: Multi-file upload button (with drag-and-drop on desktop/web and native system file picker on Android/Chromebook)
 6. **Page 2 — Search & View Issues**
