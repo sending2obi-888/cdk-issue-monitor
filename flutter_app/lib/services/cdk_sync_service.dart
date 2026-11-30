@@ -8,6 +8,10 @@ import '../models/cdk_issue.dart';
 import 'web_bridge_stub.dart'
     if (dart.library.js_interop) 'web_bridge_web.dart';
 
+class _DriveAuthExpiredException implements Exception {
+  const _DriveAuthExpiredException();
+}
+
 class CdkSyncService extends ChangeNotifier {
   CdkSyncService._();
   static final CdkSyncService instance = CdkSyncService._();
@@ -15,9 +19,23 @@ class CdkSyncService extends ChangeNotifier {
   static const MethodChannel _nativeChannel =
       MethodChannel('com.cdkmonitor.app/native');
 
+  /// Developer-baked Google Cloud OAuth 2.0 Client IDs (so end-users never enter keys).
+  static const String embeddedWebClientId = String.fromEnvironment(
+    'GOOGLE_WEB_CLIENT_ID',
+    defaultValue: '',
+  );
+  static const String embeddedDeviceClientId = String.fromEnvironment(
+    'GOOGLE_DEVICE_CLIENT_ID',
+    defaultValue: '',
+  );
+  static const String embeddedDeviceClientSecret = String.fromEnvironment(
+    'GOOGLE_DEVICE_CLIENT_SECRET',
+    defaultValue: '',
+  );
+
   static const String _envApiBase = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://localhost:8080',
+    defaultValue: '',
   );
 
   static const String driveRootFolderName = 'CDK Issue Monitor';
@@ -26,18 +44,42 @@ class CdkSyncService extends ChangeNotifier {
   static const String spreadsheetTitle =
       'CDK Website & Mobile App Issue Tracker';
   static const String sheetTabName = 'Issues';
+  static const String driveScope = 'https://www.googleapis.com/auth/drive.file';
+
+  static const List<String> _sheetHeaders = <String>[
+    'Issue ID',
+    'Platform',
+    'Status',
+    'Issue Description',
+    'Notes (Chronological)',
+    'Latest Note',
+    'Evidence Link',
+    'Uploaded Files (Google Drive)',
+    'Reported By',
+    'Created At',
+    'Last Updated',
+  ];
 
   bool _initialized = false;
   bool _signedIn = false;
   bool _isBusy = false;
   bool _isSyncing = false;
+  bool _pendingFollowUpSync = false;
+  Future<bool>? _activeSyncFuture;
+  Timer? _foregroundPollTimer;
 
   String _userEmail = '';
   String _userName = '';
   String _userPhotoUrl = '';
   String _accessToken = '';
+  String _refreshToken = '';
+  String _driveRootFolderId = '';
+  String _driveAttFolderId = '';
+  String _driveDbFileId = '';
   String _spreadsheetUrl = '';
   String _spreadsheetId = '';
+  int _nextIssueNumber = 1001;
+  Map<String, String> _deletedIssueIds = <String, String>{};
   DateTime? _lastSyncedAt;
   String? _lastError;
 
@@ -49,6 +91,7 @@ class CdkSyncService extends ChangeNotifier {
   String get userEmail => _userEmail;
   String get userName => _userName;
   String get userPhotoUrl => _userPhotoUrl;
+  String get accessToken => _accessToken;
   String get spreadsheetUrl => _spreadsheetUrl;
   String get spreadsheetId => _spreadsheetId;
   DateTime? get lastSyncedAt => _lastSyncedAt;
@@ -67,8 +110,11 @@ class CdkSyncService extends ChangeNotifier {
   }
 
   String attachmentPreviewUrl(IssueAttachment att) {
-    if (att.driveFileId.isEmpty) return att.webViewLink;
-    return '$apiBaseUrl/api/attachments/${Uri.encodeComponent(att.driveFileId)}';
+    if (att.webViewLink.isNotEmpty) return att.webViewLink;
+    if (att.driveFileId.isNotEmpty) {
+      return 'https://drive.google.com/file/d/${att.driveFileId}/view';
+    }
+    return '';
   }
 
   Map<String, String> _jsonHeaders() => <String, String>{
@@ -85,23 +131,81 @@ class CdkSyncService extends ChangeNotifier {
         syncOnAppOpen();
       });
       await syncOnAppOpen();
+      _startForegroundPolling();
       return;
     }
 
     await _loadAndroidLocalStore();
+    await _restoreOrRefreshNativeToken(invalidateToken: null);
+    if (_signedIn) {
+      await syncOnAppOpen();
+    }
+    _startForegroundPolling();
+  }
+
+  void _startForegroundPolling() {
+    _foregroundPollTimer?.cancel();
+    _foregroundPollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      if (_signedIn && !_isSyncing && !_isBusy) {
+        syncOnAppOpen(pushAfterMerge: false);
+      }
+    });
+  }
+
+  Future<bool> _restoreOrRefreshNativeToken({String? invalidateToken}) async {
+    if (kIsWeb) return _signedIn && _accessToken.isNotEmpty;
+
+    // 1. Try native OS GoogleAuthUtil token restore/refresh
     try {
-      final restored = await _nativeChannel
-          .invokeMapMethod<String, dynamic>('restoreGoogleSession');
-      if (restored != null && restored['signedIn'] == true) {
+      final restored = await _nativeChannel.invokeMapMethod<String, dynamic>(
+        'restoreGoogleSession',
+        <String, dynamic>{'invalidateToken': invalidateToken},
+      );
+      if (restored != null &&
+          restored['signedIn'] == true &&
+          (restored['accessToken'] ?? '').toString().isNotEmpty) {
         _signedIn = true;
-        _userEmail = (restored['email'] ?? '').toString();
+        _userEmail = (restored['email'] ?? _userEmail).toString();
         _userName = (restored['displayName'] ?? _userEmail).toString();
-        _accessToken = (restored['accessToken'] ?? '').toString();
+        _accessToken = restored['accessToken'].toString();
+        _lastError = null;
         notifyListeners();
+        return true;
       }
     } catch (_) {}
 
-    await syncOnAppOpen();
+    // 2. Try OAuth refresh token if signed in via embedded Device Client ID
+    if (_refreshToken.isNotEmpty && embeddedDeviceClientId.isNotEmpty) {
+      try {
+        final body = <String, String>{
+          'client_id': embeddedDeviceClientId,
+          'refresh_token': _refreshToken,
+          'grant_type': 'refresh_token',
+          if (embeddedDeviceClientSecret.isNotEmpty)
+            'client_secret': embeddedDeviceClientSecret,
+        };
+        final res = await http
+            .post(
+              Uri.parse('https://oauth2.googleapis.com/token'),
+              headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+              body: body,
+            )
+            .timeout(const Duration(seconds: 15));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          final tok = (data['access_token'] ?? '').toString();
+          if (tok.isNotEmpty) {
+            _accessToken = tok;
+            _signedIn = true;
+            await _saveAndroidLocalStore();
+            notifyListeners();
+            return true;
+          }
+        }
+      } catch (_) {}
+    }
+
+    return _signedIn && _accessToken.isNotEmpty;
   }
 
   Future<void> _loadAndroidLocalStore() async {
@@ -111,11 +215,19 @@ class CdkSyncService extends ChangeNotifier {
           await _nativeChannel.invokeMethod<String>('readLocalStore') ?? '';
       if (raw.trim().isEmpty) return;
       final map = jsonDecode(raw) as Map<String, dynamic>;
-      if (map['spreadsheetUrl'] != null) {
-        _spreadsheetUrl = map['spreadsheetUrl'].toString();
-      }
-      if (map['spreadsheetId'] != null) {
-        _spreadsheetId = map['spreadsheetId'].toString();
+      _driveRootFolderId = (map['driveFolderId'] ?? '').toString();
+      _driveAttFolderId = (map['attachmentsFolderId'] ?? '').toString();
+      _driveDbFileId = (map['driveDbFileId'] ?? '').toString();
+      _spreadsheetId = (map['spreadsheetId'] ?? '').toString();
+      _spreadsheetUrl = (map['spreadsheetUrl'] ?? '').toString();
+      _refreshToken = (map['refreshToken'] ?? '').toString();
+      _userEmail = (map['userEmail'] ?? '').toString();
+      _userName = (map['userName'] ?? '').toString();
+      _nextIssueNumber = (map['nextIssueNumber'] as num?)?.toInt() ?? 1001;
+      if (map['deletedIssueIds'] is Map) {
+        _deletedIssueIds = (map['deletedIssueIds'] as Map).map(
+          (k, v) => MapEntry(k.toString(), v.toString()),
+        );
       }
       if (map['issues'] is List) {
         _issues = (map['issues'] as List)
@@ -131,8 +243,16 @@ class CdkSyncService extends ChangeNotifier {
     if (kIsWeb) return;
     try {
       final payload = jsonEncode({
+        'driveFolderId': _driveRootFolderId,
+        'attachmentsFolderId': _driveAttFolderId,
+        'driveDbFileId': _driveDbFileId,
         'spreadsheetId': _spreadsheetId,
         'spreadsheetUrl': _spreadsheetUrl,
+        'refreshToken': _refreshToken,
+        'userEmail': _userEmail,
+        'userName': _userName,
+        'nextIssueNumber': _nextIssueNumber,
+        'deletedIssueIds': _deletedIssueIds,
         'updatedAt': DateTime.now().toUtc().toIso8601String(),
         'issues': _issues.map((e) => e.toJson()).toList(),
       });
@@ -141,10 +261,103 @@ class CdkSyncService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  void _applyBackendPayload(Map<String, dynamic> data) {
-    if (data['signedIn'] is bool) {
-      _signedIn = data['signedIn'] as bool;
+  Future<bool> signInWithGoogle() async {
+    if (_isBusy) return false;
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+
+    try {
+      if (!kIsWeb) {
+        final nativeRes = await _nativeChannel
+            .invokeMapMethod<String, dynamic>('signInWithGoogle');
+        if (nativeRes == null || nativeRes['canceled'] == true) {
+          _lastError = 'Sign-in was canceled.';
+          return false;
+        }
+
+        final tok = (nativeRes['accessToken'] ?? '').toString();
+        if (nativeRes['signedIn'] == true && tok.isNotEmpty) {
+          _signedIn = true;
+          _userEmail = (nativeRes['email'] ?? '').toString();
+          _userName = (nativeRes['displayName'] ?? _userEmail).toString();
+          _accessToken = tok;
+          await _fetchGoogleUserInfoIfAvailable();
+          await _saveAndroidLocalStore();
+          await syncOnAppOpen(pushAfterMerge: true);
+          return true;
+        }
+
+        // If a sync server is explicitly configured, connect via sync server
+        if (apiBaseUrl.isNotEmpty) {
+          final ok = await _trySignInViaBackendServer(
+            emailHint: (nativeRes['selectedEmail'] ?? '').toString(),
+          );
+          if (ok) return true;
+        }
+
+        final pkg = (nativeRes['packageName'] ?? 'com.cdkmonitor.cdk_issue_monitor').toString();
+        final sha = (nativeRes['sha1'] ?? '').toString();
+        _lastError =
+            'Google Cloud Android OAuth Client registration needed for $pkg (SHA-1: $sha).';
+        return false;
+      }
+
+      // Web backend sign-in
+      return await _trySignInViaBackendServer();
+    } catch (e) {
+      _lastError = e.toString();
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
     }
+  }
+
+  Future<void> _fetchGoogleUserInfoIfAvailable() async {
+    if (_accessToken.isEmpty) return;
+    try {
+      final res = await http
+          .get(
+            Uri.parse('https://www.googleapis.com/oauth2/v3/userinfo'),
+            headers: {'Authorization': 'Bearer $_accessToken'},
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final em = (data['email'] ?? '').toString();
+        final nm = (data['name'] ?? '').toString();
+        final pic = (data['picture'] ?? '').toString();
+        if (em.isNotEmpty) _userEmail = em;
+        if (nm.isNotEmpty) _userName = nm;
+        if (pic.isNotEmpty) _userPhotoUrl = pic;
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _trySignInViaBackendServer({String emailHint = ''}) async {
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/auth/google-sso'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({
+            'emailHint': emailHint.isNotEmpty ? emailHint : _userEmail,
+            'nameHint': _userName,
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      _applyBackendPayload(data);
+      await _saveAndroidLocalStore();
+      notifyListeners();
+      return _signedIn;
+    }
+    return false;
+  }
+
+  void _applyBackendPayload(Map<String, dynamic> data) {
+    if (data['signedIn'] is bool) _signedIn = data['signedIn'] as bool;
     if (data['user'] is Map) {
       final u = Map<String, dynamic>.from(data['user'] as Map);
       _userEmail = (u['email'] ?? _userEmail).toString();
@@ -170,144 +383,655 @@ class CdkSyncService extends ChangeNotifier {
     }
   }
 
-  /// Zero-key Google Single Sign-On across Web and Android / Chromebook.
-  Future<bool> signInWithGoogle() async {
-    if (_isBusy) return false;
-    _isBusy = true;
-    _lastError = null;
-    notifyListeners();
-
-    try {
-      if (!kIsWeb) {
-        final nativeRes = await _nativeChannel
-            .invokeMapMethod<String, dynamic>('signInWithGoogle');
-        if (nativeRes == null || nativeRes['signedIn'] != true) {
-          _lastError = nativeRes?['canceled'] == true
-              ? 'Sign-in canceled.'
-              : 'Unable to complete Google Sign-In.';
-          return false;
-        }
-        _signedIn = true;
-        _userEmail = (nativeRes['email'] ?? '').toString();
-        _userName = (nativeRes['displayName'] ?? _userEmail).toString();
-        _accessToken = (nativeRes['accessToken'] ?? '').toString();
-      }
-
-      // Sync with server if reachable, or directly with Google Drive/Sheets via OS token
-      try {
-        final res = await http
-            .post(
-              Uri.parse('$apiBaseUrl/api/auth/google-sso'),
-              headers: _jsonHeaders(),
-              body: jsonEncode({
-                'emailHint': _userEmail,
-                'nameHint': _userName,
-              }),
-            )
-            .timeout(const Duration(seconds: 25));
-        if (res.statusCode == 200) {
-          final data = jsonDecode(res.body) as Map<String, dynamic>;
-          _applyBackendPayload(data);
-          await _saveAndroidLocalStore();
-          notifyListeners();
-          return _signedIn;
-        }
-      } catch (_) {
-        if (!kIsWeb && _accessToken.isNotEmpty) {
-          await _syncDirectlyWithBearerToken();
-          await _saveAndroidLocalStore();
-          notifyListeners();
-          return true;
-        }
-        if (!kIsWeb && _signedIn) {
-          _lastSyncedAt = DateTime.now();
-          await _saveAndroidLocalStore();
-          notifyListeners();
-          return true;
-        }
-        rethrow;
-      }
-      return _signedIn;
-    } catch (e) {
-      _lastError = e.toString();
-      return false;
-    } finally {
-      _isBusy = false;
-      notifyListeners();
-    }
-  }
-
   Future<void> signOut() async {
     try {
       if (!kIsWeb) {
         await _nativeChannel.invokeMethod('signOut');
+      } else if (apiBaseUrl.isNotEmpty) {
+        await http
+            .post(
+              Uri.parse('$apiBaseUrl/api/auth/signout'),
+              headers: _jsonHeaders(),
+              body: '{}',
+            )
+            .timeout(const Duration(seconds: 6));
       }
-      await http
-          .post(
-            Uri.parse('$apiBaseUrl/api/auth/signout'),
-            headers: _jsonHeaders(),
-            body: '{}',
-          )
-          .timeout(const Duration(seconds: 6));
     } catch (_) {}
     _signedIn = false;
+    _accessToken = '';
+    _refreshToken = '';
     _userEmail = '';
     _userName = '';
     _userPhotoUrl = '';
-    _accessToken = '';
     _issues = <CdkIssue>[];
+    await _saveAndroidLocalStore();
     notifyListeners();
   }
 
-  /// Automatically syncs every time the app is opened or resumed on any device.
-  Future<void> syncOnAppOpen() async {
-    if (_isSyncing) return;
+  /// Automatically pulls, merges conflict-free, and pushes `cdk_issue_monitor_db.json`
+  /// + updates `CDK Website & Mobile App Issue Tracker` Google Sheet across all devices!
+  Future<bool> syncOnAppOpen({bool pushAfterMerge = true}) async {
+    if (_activeSyncFuture != null) {
+      if (pushAfterMerge) _pendingFollowUpSync = true;
+      return _activeSyncFuture!;
+    }
+
+    final completer = Completer<bool>();
+    _activeSyncFuture = completer.future;
     _isSyncing = true;
     notifyListeners();
 
     try {
-      final statusRes = await http
-          .get(
-            Uri.parse('$apiBaseUrl/api/auth/status'),
-            headers: _jsonHeaders(),
-          )
-          .timeout(const Duration(seconds: 10));
-      if (statusRes.statusCode == 200) {
-        final statusData = jsonDecode(statusRes.body) as Map<String, dynamic>;
-        _applyBackendPayload(statusData);
-        if (_signedIn) {
-          final syncRes = await http
-              .post(
-                Uri.parse('$apiBaseUrl/api/sync'),
-                headers: _jsonHeaders(),
-                body: '{}',
-              )
-              .timeout(const Duration(seconds: 25));
-          if (syncRes.statusCode == 200) {
-            _applyBackendPayload(
-                jsonDecode(syncRes.body) as Map<String, dynamic>);
-            await _saveAndroidLocalStore();
-          }
+      bool ok = false;
+      if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
+        if (_accessToken.isEmpty) {
+          await _restoreOrRefreshNativeToken(invalidateToken: null);
         }
-        _lastError = null;
-        return;
-      }
-    } catch (_) {
-      if (!kIsWeb && _signedIn && _accessToken.isNotEmpty) {
-        try {
-          await _syncDirectlyWithBearerToken();
-          await _saveAndroidLocalStore();
-          _lastError = null;
-        } catch (e) {
-          _lastError = e.toString();
+        if (_accessToken.isNotEmpty) {
+          ok = await _syncDirectWithGoogleDriveAndSheets(
+            pushAfterMerge: pushAfterMerge,
+            allowRetryOn401: true,
+          );
+        } else if (apiBaseUrl.isNotEmpty) {
+          ok = await _syncViaBackendServer();
         }
+      } else if (kIsWeb || apiBaseUrl.isNotEmpty) {
+        ok = await _syncViaBackendServer();
       }
+      completer.complete(ok);
+      return ok;
+    } catch (e) {
+      _lastError = e.toString();
+      completer.complete(false);
+      return false;
     } finally {
       _isSyncing = false;
+      _activeSyncFuture = null;
       notifyListeners();
+      if (_pendingFollowUpSync) {
+        _pendingFollowUpSync = false;
+        syncOnAppOpen(pushAfterMerge: true);
+      }
     }
   }
 
+  Future<bool> _syncViaBackendServer() async {
+    final statusRes = await http
+        .get(Uri.parse('$apiBaseUrl/api/auth/status'), headers: _jsonHeaders())
+        .timeout(const Duration(seconds: 10));
+    if (statusRes.statusCode != 200) return false;
+    final statusData = jsonDecode(statusRes.body) as Map<String, dynamic>;
+    _applyBackendPayload(statusData);
+    if (_signedIn) {
+      final syncRes = await http
+          .post(
+            Uri.parse('$apiBaseUrl/api/sync'),
+            headers: _jsonHeaders(),
+            body: '{}',
+          )
+          .timeout(const Duration(seconds: 25));
+      if (syncRes.statusCode == 200) {
+        _applyBackendPayload(jsonDecode(syncRes.body) as Map<String, dynamic>);
+        await _saveAndroidLocalStore();
+      }
+    }
+    _lastError = null;
+    return true;
+  }
+
+  // ===========================================================================
+  // Direct Google Drive v3 + Google Sheets v4 Multi-Device Sync Engine
+  // ===========================================================================
+  Future<bool> _syncDirectWithGoogleDriveAndSheets({
+    required bool pushAfterMerge,
+    required bool allowRetryOn401,
+  }) async {
+    try {
+      final folders = await _ensureDriveFolders(_accessToken);
+      _driveRootFolderId = folders.$1;
+      _driveAttFolderId = folders.$2;
+
+      final pulled = await _pullDbJsonFromDrive(_accessToken, _driveRootFolderId);
+      if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
+      if (pulled.$2 != null) {
+        _mergeRemoteSnapshotIntoLocal(pulled.$2!);
+      }
+
+      if (pushAfterMerge || _spreadsheetId.isEmpty || pulled.$2 == null) {
+        await _ensureAndWriteGoogleSheet(_accessToken, _driveRootFolderId);
+        final snapshot = _exportLocalSnapshot();
+        _driveDbFileId = await _pushDbJsonToDrive(
+          token: _accessToken,
+          rootFolderId: _driveRootFolderId,
+          existingFileId: _driveDbFileId,
+          snapshot: snapshot,
+        );
+      }
+
+      _lastSyncedAt = DateTime.now();
+      _lastError = null;
+      await _saveAndroidLocalStore();
+      return true;
+    } on _DriveAuthExpiredException {
+      if (allowRetryOn401) {
+        final refreshed = await _restoreOrRefreshNativeToken(
+          invalidateToken: _accessToken,
+        );
+        if (refreshed && _accessToken.isNotEmpty) {
+          return _syncDirectWithGoogleDriveAndSheets(
+            pushAfterMerge: pushAfterMerge,
+            allowRetryOn401: false,
+          );
+        }
+      }
+      _lastError = 'Session expired — tap Sign in with Google to reconnect.';
+      return false;
+    }
+  }
+
+  Future<Map<String, dynamic>?> _findDriveFile(
+    String token, {
+    required String name,
+    String mimeType = '',
+    String parentId = '',
+  }) async {
+    final escapedName = name.replaceAll("'", "\\'");
+    final parts = <String>["name = '$escapedName'", 'trashed = false'];
+    if (mimeType.isNotEmpty) parts.add("mimeType = '$mimeType'");
+    if (parentId.isNotEmpty) parts.add("'$parentId' in parents");
+
+    final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
+      'q': parts.join(' and '),
+      'spaces': 'drive',
+      'fields': 'files(id,name,mimeType,webViewLink,modifiedTime)',
+      'orderBy': 'modifiedTime desc',
+      'pageSize': '5',
+    });
+    final res = await http
+        .get(uri, headers: {'Authorization': 'Bearer $token'})
+        .timeout(const Duration(seconds: 15));
+    if (res.statusCode == 401) throw const _DriveAuthExpiredException();
+    if (res.statusCode != 200) {
+      throw Exception('Google Drive search HTTP ${res.statusCode}');
+    }
+    final files = (jsonDecode(res.body)['files'] as List?) ?? const [];
+    if (files.isEmpty) return null;
+    return Map<String, dynamic>.from(files.first as Map);
+  }
+
+  Future<String> _createDriveFolder(
+    String token,
+    String name, {
+    String parentId = '',
+  }) async {
+    final res = await http
+        .post(
+          Uri.https('www.googleapis.com', '/drive/v3/files', {'fields': 'id'}),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'name': name,
+            'mimeType': 'application/vnd.google-apps.folder',
+            if (parentId.isNotEmpty) 'parents': <String>[parentId],
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (res.statusCode == 401) throw const _DriveAuthExpiredException();
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('Google Drive folder create HTTP ${res.statusCode}');
+    }
+    return (jsonDecode(res.body)['id'] ?? '').toString();
+  }
+
+  Future<(String, String)> _ensureDriveFolders(String token) async {
+    var root = await _findDriveFile(
+      token,
+      name: driveRootFolderName,
+      mimeType: 'application/vnd.google-apps.folder',
+    );
+    final rootId = root != null
+        ? root['id'].toString()
+        : await _createDriveFolder(token, driveRootFolderName);
+
+    var att = await _findDriveFile(
+      token,
+      name: driveAttachmentsFolderName,
+      mimeType: 'application/vnd.google-apps.folder',
+      parentId: rootId,
+    );
+    final attId = att != null
+        ? att['id'].toString()
+        : await _createDriveFolder(
+            token,
+            driveAttachmentsFolderName,
+            parentId: rootId,
+          );
+    return (rootId, attId);
+  }
+
+  Future<(String, Map<String, dynamic>?)> _pullDbJsonFromDrive(
+    String token,
+    String rootFolderId,
+  ) async {
+    final found = (await _findDriveFile(
+          token,
+          name: driveDbFileName,
+          parentId: rootFolderId,
+        )) ??
+        (await _findDriveFile(token, name: driveDbFileName));
+    if (found == null) return ('', null);
+    final fid = (found['id'] ?? '').toString();
+    if (fid.isEmpty) return ('', null);
+
+    final res = await http
+        .get(
+          Uri.https('www.googleapis.com', '/drive/v3/files/$fid', {'alt': 'media'}),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401) throw const _DriveAuthExpiredException();
+    if (res.statusCode != 200 || res.body.trim().isEmpty) return (fid, null);
+    return (fid, Map<String, dynamic>.from(jsonDecode(res.body) as Map));
+  }
+
+  Future<String> _pushDbJsonToDrive({
+    required String token,
+    required String rootFolderId,
+    required String existingFileId,
+    required Map<String, dynamic> snapshot,
+  }) async {
+    final jsonBody = const JsonEncoder.withIndent('  ').convert(snapshot);
+
+    if (existingFileId.isNotEmpty) {
+      final res = await http
+          .patch(
+            Uri.https(
+              'www.googleapis.com',
+              '/upload/drive/v3/files/$existingFileId',
+              {'uploadType': 'media', 'fields': 'id'},
+            ),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json; charset=utf-8',
+            },
+            body: jsonBody,
+          )
+          .timeout(const Duration(seconds: 25));
+      if (res.statusCode == 401) throw const _DriveAuthExpiredException();
+      if (res.statusCode == 404) {
+        return _pushDbJsonToDrive(
+          token: token,
+          rootFolderId: rootFolderId,
+          existingFileId: '',
+          snapshot: snapshot,
+        );
+      }
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return existingFileId;
+      }
+      throw Exception('Drive DB update HTTP ${res.statusCode}');
+    }
+
+    final boundary = 'cdk_sync_${DateTime.now().millisecondsSinceEpoch}';
+    final meta = jsonEncode({
+      'name': driveDbFileName,
+      'mimeType': 'application/json',
+      if (rootFolderId.isNotEmpty) 'parents': <String>[rootFolderId],
+    });
+    final multipart =
+        '--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n'
+        '--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$jsonBody\r\n'
+        '--$boundary--';
+
+    final res = await http
+        .post(
+          Uri.https(
+            'www.googleapis.com',
+            '/upload/drive/v3/files',
+            {'uploadType': 'multipart', 'fields': 'id'},
+          ),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'multipart/related; boundary=$boundary',
+          },
+          body: multipart,
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401) throw const _DriveAuthExpiredException();
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('Drive DB create HTTP ${res.statusCode}');
+    }
+    return (jsonDecode(res.body)['id'] ?? '').toString();
+  }
+
+  Future<IssueAttachment> _uploadStagedFileToDrive(
+    String token,
+    String attFolderId,
+    StagedUploadFile file,
+  ) async {
+    final rawBytes = base64Decode(file.base64);
+    final boundary =
+        'cdk_att_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
+    final meta = jsonEncode({
+      'name': file.name,
+      'mimeType': file.mimeType,
+      if (attFolderId.isNotEmpty) 'parents': <String>[attFolderId],
+    });
+    final prefix = utf8.encode(
+      '--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n'
+      '--$boundary\r\nContent-Type: ${file.mimeType}\r\n\r\n',
+    );
+    final suffix = utf8.encode('\r\n--$boundary--');
+    final bodyBytes = <int>[...prefix, ...rawBytes, ...suffix];
+
+    final res = await http
+        .post(
+          Uri.https(
+            'www.googleapis.com',
+            '/upload/drive/v3/files',
+            {
+              'uploadType': 'multipart',
+              'fields': 'id,name,mimeType,size,webViewLink',
+            },
+          ),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'multipart/related; boundary=$boundary',
+          },
+          body: bodyBytes,
+        )
+        .timeout(const Duration(seconds: 40));
+    if (res.statusCode == 401) throw const _DriveAuthExpiredException();
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('Attachment upload HTTP ${res.statusCode}');
+    }
+    final uploaded = jsonDecode(res.body) as Map<String, dynamic>;
+    final fid = (uploaded['id'] ?? '').toString();
+    return IssueAttachment(
+      id: 'att_${DateTime.now().microsecondsSinceEpoch}',
+      name: file.name,
+      mimeType: file.mimeType,
+      size: rawBytes.length,
+      driveFileId: fid,
+      webViewLink: (uploaded['webViewLink'] ??
+              (fid.isNotEmpty ? 'https://drive.google.com/file/d/$fid/view' : ''))
+          .toString(),
+      uploadedAt: DateTime.now().toUtc().toIso8601String(),
+    );
+  }
+
+  Future<void> _ensureAndWriteGoogleSheet(
+    String token,
+    String rootFolderId,
+  ) async {
+    final headers = <String, String>{
+      'Authorization': 'Bearer $token',
+      'Content-Type': 'application/json',
+    };
+
+    if (_spreadsheetId.isEmpty) {
+      final found = await _findDriveFile(
+        token,
+        name: spreadsheetTitle,
+        mimeType: 'application/vnd.google-apps.spreadsheet',
+      );
+      if (found != null) {
+        _spreadsheetId = (found['id'] ?? '').toString();
+      }
+    }
+
+    if (_spreadsheetId.isEmpty) {
+      final createRes = await http
+          .post(
+            Uri.parse('https://sheets.googleapis.com/v4/spreadsheets'),
+            headers: headers,
+            body: jsonEncode({
+              'properties': {'title': spreadsheetTitle},
+              'sheets': [
+                {
+                  'properties': {
+                    'title': sheetTabName,
+                    'gridProperties': {'frozenRowCount': 1},
+                  },
+                },
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (createRes.statusCode == 401) throw const _DriveAuthExpiredException();
+      if (createRes.statusCode == 200) {
+        final created = jsonDecode(createRes.body) as Map<String, dynamic>;
+        _spreadsheetId = (created['spreadsheetId'] ?? '').toString();
+        if (_spreadsheetId.isNotEmpty && rootFolderId.isNotEmpty) {
+          try {
+            await http.patch(
+              Uri.https('www.googleapis.com', '/drive/v3/files/$_spreadsheetId', {
+                'addParents': rootFolderId,
+                'fields': 'id,parents',
+              }),
+              headers: headers,
+              body: '{}',
+            );
+          } catch (_) {}
+        }
+      }
+    }
+
+    if (_spreadsheetId.isEmpty) return;
+    _spreadsheetUrl =
+        'https://docs.google.com/spreadsheets/d/$_spreadsheetId/edit';
+
+    // Ensure "Issues" tab exists (in case spreadsheet was created with Sheet1)
+    try {
+      final metaRes = await http
+          .get(
+            Uri.parse(
+                'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId?fields=sheets.properties'),
+            headers: headers,
+          )
+          .timeout(const Duration(seconds: 12));
+      if (metaRes.statusCode == 200) {
+        final sheets = (jsonDecode(metaRes.body)['sheets'] as List?) ?? const [];
+        final hasIssues = sheets.any(
+          (s) => (s['properties']?['title'] ?? '') == sheetTabName,
+        );
+        if (!hasIssues && sheets.isNotEmpty) {
+          final firstSheetId = sheets.first['properties']?['sheetId'] ?? 0;
+          await http.post(
+            Uri.parse(
+                'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId:batchUpdate'),
+            headers: headers,
+            body: jsonEncode({
+              'requests': [
+                {
+                  'updateSheetProperties': {
+                    'properties': {
+                      'sheetId': firstSheetId,
+                      'title': sheetTabName,
+                    },
+                    'fields': 'title',
+                  }
+                }
+              ]
+            }),
+          );
+        }
+      }
+    } catch (_) {}
+
+    final sorted = <CdkIssue>[..._issues]
+      ..sort((a, b) => b.issueNumber.compareTo(a.issueNumber));
+    final rows = <List<String>>[_sheetHeaders];
+    for (final issue in sorted) {
+      final allNotes = issue.notes.isEmpty
+          ? 'No notes yet'
+          : issue.notes
+              .map((n) => '[${n.createdAt} - ${n.authorName}] ${n.text}')
+              .join('\n');
+      final latestNote =
+          issue.notes.isEmpty ? '' : issue.notes.last.text.trim();
+      final filesStr = issue.attachments.isEmpty
+          ? 'None'
+          : issue.attachments
+              .map((a) =>
+                  a.webViewLink.isNotEmpty ? '${a.name} (${a.webViewLink})' : a.name)
+              .join('\n');
+      rows.add(<String>[
+        issue.issueCode,
+        issue.platform,
+        issue.status,
+        issue.description,
+        allNotes,
+        latestNote,
+        issue.evidenceLink,
+        filesStr,
+        issue.createdByEmail.isNotEmpty
+            ? issue.createdByEmail
+            : issue.createdByName,
+        issue.createdAt,
+        issue.updatedAt,
+      ]);
+    }
+
+    await http
+        .post(
+          Uri.parse(
+              'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId/values/${Uri.encodeComponent('$sheetTabName!A1:K1000')}:clear'),
+          headers: headers,
+        )
+        .timeout(const Duration(seconds: 15));
+
+    await http
+        .put(
+          Uri.parse(
+              'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId/values/${Uri.encodeComponent('$sheetTabName!A1')}?valueInputOption=RAW'),
+          headers: headers,
+          body: jsonEncode({
+            'range': '$sheetTabName!A1',
+            'majorDimension': 'ROWS',
+            'values': rows,
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
+  }
+
+  Map<String, dynamic> _exportLocalSnapshot() {
+    final maxNum =
+        _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber));
+    _nextIssueNumber = max(_nextIssueNumber, maxNum + 1);
+    return <String, dynamic>{
+      'schemaVersion': 1,
+      'updatedAt': DateTime.now().toUtc().toIso8601String(),
+      'updatedBy': _userEmail,
+      'driveFolderId': _driveRootFolderId,
+      'attachmentsFolderId': _driveAttFolderId,
+      'spreadsheetId': _spreadsheetId,
+      'spreadsheetUrl': _spreadsheetUrl,
+      'nextIssueNumber': _nextIssueNumber,
+      'deletedIssueIds': _deletedIssueIds,
+      'issues': _issues.map((i) => i.toJson()).toList(),
+    };
+  }
+
+  void _mergeRemoteSnapshotIntoLocal(Map<String, dynamic> remote) {
+    if ((remote['spreadsheetId'] ?? '').toString().isNotEmpty) {
+      _spreadsheetId = remote['spreadsheetId'].toString();
+    }
+    if ((remote['spreadsheetUrl'] ?? '').toString().isNotEmpty) {
+      _spreadsheetUrl = remote['spreadsheetUrl'].toString();
+    }
+
+    if (remote['deletedIssueIds'] is Map) {
+      for (final entry in (remote['deletedIssueIds'] as Map).entries) {
+        final k = entry.key.toString();
+        final v = entry.value.toString();
+        final prev = _deletedIssueIds[k] ?? '';
+        if (v.compareTo(prev) > 0) _deletedIssueIds[k] = v;
+      }
+    }
+
+    final byId = <String, CdkIssue>{
+      for (final loc in _issues) loc.id: loc,
+    };
+
+    final remoteList = (remote['issues'] as List?) ?? const [];
+    for (final raw in remoteList) {
+      if (raw is! Map) continue;
+      final ri = CdkIssue.fromJson(Map<String, dynamic>.from(raw));
+      if (ri.id.isEmpty) continue;
+
+      final loc = byId[ri.id];
+      if (loc == null) {
+        byId[ri.id] = ri;
+      } else {
+        // Union notes by id
+        final notesMap = <String, IssueNote>{
+          for (final n in loc.notes) n.id: n,
+          for (final n in ri.notes) n.id: n,
+        };
+        final mergedNotes = notesMap.values.toList()
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+        // Union attachments by driveFileId || id
+        final attMap = <String, IssueAttachment>{
+          for (final a in loc.attachments)
+            (a.driveFileId.isNotEmpty ? a.driveFileId : a.id): a,
+          for (final a in ri.attachments)
+            (a.driveFileId.isNotEmpty ? a.driveFileId : a.id): a,
+        };
+
+        final remoteCoreNewer = ri.updatedAt.compareTo(loc.updatedAt) >= 0;
+        final remoteStatusNewer =
+            ri.statusUpdatedAt.compareTo(loc.statusUpdatedAt) >= 0;
+
+        byId[ri.id] = CdkIssue(
+          id: loc.id,
+          issueCode: loc.issueCode,
+          issueNumber: loc.issueNumber,
+          platform: remoteCoreNewer ? ri.platform : loc.platform,
+          description: remoteCoreNewer ? ri.description : loc.description,
+          evidenceLink: remoteCoreNewer ? ri.evidenceLink : loc.evidenceLink,
+          status: remoteStatusNewer ? ri.status : loc.status,
+          attachments: attMap.values.toList(),
+          notes: mergedNotes,
+          createdByEmail: loc.createdByEmail.isNotEmpty
+              ? loc.createdByEmail
+              : ri.createdByEmail,
+          createdByName: loc.createdByName.isNotEmpty
+              ? loc.createdByName
+              : ri.createdByName,
+          createdAt: loc.createdAt,
+          updatedAt: remoteCoreNewer ? ri.updatedAt : loc.updatedAt,
+          statusUpdatedAt:
+              remoteStatusNewer ? ri.statusUpdatedAt : loc.statusUpdatedAt,
+        );
+      }
+    }
+
+    // Apply deletion tombstones
+    byId.removeWhere((id, issue) {
+      final delAt = _deletedIssueIds[id];
+      return delAt != null && delAt.compareTo(issue.updatedAt) >= 0;
+    });
+
+    final merged = byId.values.toList()
+      ..sort((a, b) {
+        final cmp = b.createdAt.compareTo(a.createdAt);
+        return cmp != 0 ? cmp : b.issueNumber.compareTo(a.issueNumber);
+      });
+
+    _issues = merged;
+    final remNext = (remote['nextIssueNumber'] as num?)?.toInt() ?? 1001;
+    final maxInList =
+        _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber));
+    _nextIssueNumber = max(max(_nextIssueNumber, remNext), maxInList + 1);
+  }
+
+  // ===========================================================================
+  // Mutations (Create Issue, Update Platform, Update Status, Add Note)
+  // ===========================================================================
   Future<List<StagedUploadFile>> pickFilesForUpload() async {
     final rawList = kIsWeb
         ? await pickBrowserFilesBridge()
@@ -336,47 +1060,85 @@ class CdkSyncService extends ChangeNotifier {
     required String evidenceLink,
     required List<StagedUploadFile> files,
   }) async {
-    _isSyncing = true;
-    notifyListeners();
-    try {
-      final res = await http
-          .post(
-            Uri.parse('$apiBaseUrl/api/issues'),
-            headers: _jsonHeaders(),
-            body: jsonEncode({
-              'platform': platform,
-              'description': description,
-              'evidenceLink': evidenceLink,
-              'userEmail': _userEmail,
-              'userName': _userName,
-              'files': files.map((f) => f.toUploadJson()).toList(),
-            }),
-          )
-          .timeout(const Duration(seconds: 40));
-
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      if (res.statusCode >= 300 || data['ok'] == false) {
-        throw Exception(data['error'] ?? 'Failed to submit issue.');
-      }
-      _applyBackendPayload(data);
-      await _saveAndroidLocalStore();
-      return CdkIssue.fromJson(
-          Map<String, dynamic>.from(data['issue'] as Map));
-    } catch (e) {
-      if (!kIsWeb && _signedIn) {
-        final localCreated = await _createIssueOfflineOrDirect(
-          platform: platform,
-          description: description,
-          evidenceLink: evidenceLink,
-          files: files,
-        );
-        return localCreated;
-      }
-      rethrow;
-    } finally {
-      _isSyncing = false;
+    if (!kIsWeb && _accessToken.isNotEmpty) {
+      _isSyncing = true;
       notifyListeners();
+      try {
+        // Pull latest remote state first so issue numbers never collide across devices!
+        final folders = await _ensureDriveFolders(_accessToken);
+        _driveRootFolderId = folders.$1;
+        _driveAttFolderId = folders.$2;
+        final pulled = await _pullDbJsonFromDrive(_accessToken, _driveRootFolderId);
+        if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
+        if (pulled.$2 != null) _mergeRemoteSnapshotIntoLocal(pulled.$2!);
+
+        final uploadedAtts = <IssueAttachment>[];
+        for (final f in files) {
+          final att = await _uploadStagedFileToDrive(
+            _accessToken,
+            _driveAttFolderId,
+            f,
+          );
+          uploadedAtts.add(att);
+        }
+
+        final nowIso = DateTime.now().toUtc().toIso8601String();
+        final maxNum =
+            _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber));
+        final num = max(_nextIssueNumber, maxNum + 1);
+        _nextIssueNumber = num + 1;
+
+        final created = CdkIssue(
+          id: 'iss_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(99999)}',
+          issueCode: 'CDK-$num',
+          issueNumber: num,
+          platform: platform,
+          description: description.trim(),
+          evidenceLink: evidenceLink.trim(),
+          status: 'Open',
+          attachments: uploadedAtts,
+          notes: const <IssueNote>[],
+          createdByEmail: _userEmail,
+          createdByName: _userName.isNotEmpty ? _userName : _userEmail,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          statusUpdatedAt: nowIso,
+        );
+
+        _issues = <CdkIssue>[created, ..._issues];
+        await _saveAndroidLocalStore();
+        await syncOnAppOpen(pushAfterMerge: true);
+        return created;
+      } finally {
+        _isSyncing = false;
+        notifyListeners();
+      }
     }
+
+    // Web / Sync Server path
+    final res = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/issues'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({
+            'platform': platform,
+            'description': description,
+            'evidenceLink': evidenceLink,
+            'userEmail': _userEmail,
+            'userName': _userName,
+            'files': files.map((f) => f.toUploadJson()).toList(),
+          }),
+        )
+        .timeout(const Duration(seconds: 40));
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode >= 300 || data['ok'] == false) {
+      throw Exception(data['error'] ?? 'Failed to submit issue.');
+    }
+    _applyBackendPayload(data);
+    await _saveAndroidLocalStore();
+    notifyListeners();
+    return CdkIssue.fromJson(Map<String, dynamic>.from(data['issue'] as Map));
   }
 
   Future<void> updateIssuePlatform(String issueId, String newPlatform) async {
@@ -387,27 +1149,26 @@ class CdkSyncService extends ChangeNotifier {
       platform: newPlatform,
       updatedAt: nowIso,
     );
-    notifyListeners();
-
-    try {
-      final res = await http
-          .patch(
-            Uri.parse(
-                '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/platform'),
-            headers: _jsonHeaders(),
-            body: jsonEncode({'platform': newPlatform}),
-          )
-          .timeout(const Duration(seconds: 25));
-      if (res.statusCode == 200) {
-        _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
-      }
-    } catch (_) {
-      if (!kIsWeb && _accessToken.isNotEmpty) {
-        await _syncDirectlyWithBearerToken();
-      }
-    }
     await _saveAndroidLocalStore();
     notifyListeners();
+
+    if (!kIsWeb && _accessToken.isNotEmpty) {
+      await syncOnAppOpen(pushAfterMerge: true);
+      return;
+    }
+
+    final res = await http
+        .patch(
+          Uri.parse(
+              '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/platform'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'platform': newPlatform}),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
+      notifyListeners();
+    }
   }
 
   Future<void> updateIssueStatus(String issueId, String newStatus) async {
@@ -419,27 +1180,26 @@ class CdkSyncService extends ChangeNotifier {
       updatedAt: nowIso,
       statusUpdatedAt: nowIso,
     );
-    notifyListeners();
-
-    try {
-      final res = await http
-          .patch(
-            Uri.parse(
-                '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/status'),
-            headers: _jsonHeaders(),
-            body: jsonEncode({'status': newStatus}),
-          )
-          .timeout(const Duration(seconds: 25));
-      if (res.statusCode == 200) {
-        _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
-      }
-    } catch (_) {
-      if (!kIsWeb && _accessToken.isNotEmpty) {
-        await _syncDirectlyWithBearerToken();
-      }
-    }
     await _saveAndroidLocalStore();
     notifyListeners();
+
+    if (!kIsWeb && _accessToken.isNotEmpty) {
+      await syncOnAppOpen(pushAfterMerge: true);
+      return;
+    }
+
+    final res = await http
+        .patch(
+          Uri.parse(
+              '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/status'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'status': newStatus}),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
+      notifyListeners();
+    }
   }
 
   Future<void> addNoteToIssue(String issueId, String text) async {
@@ -450,7 +1210,7 @@ class CdkSyncService extends ChangeNotifier {
     if (idx >= 0) {
       final nowIso = DateTime.now().toUtc().toIso8601String();
       final optimistic = IssueNote(
-        id: 'note_${DateTime.now().microsecondsSinceEpoch}',
+        id: 'note_${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(9999)}',
         text: clean,
         authorEmail: _userEmail,
         authorName: _userName.isNotEmpty ? _userName : _userEmail,
@@ -460,115 +1220,30 @@ class CdkSyncService extends ChangeNotifier {
         notes: <IssueNote>[..._issues[idx].notes, optimistic],
         updatedAt: nowIso,
       );
+      await _saveAndroidLocalStore();
       notifyListeners();
     }
 
-    try {
-      final res = await http
-          .post(
-            Uri.parse(
-                '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/notes'),
-            headers: _jsonHeaders(),
-            body: jsonEncode({
-              'text': clean,
-              'authorEmail': _userEmail,
-              'authorName': _userName,
-            }),
-          )
-          .timeout(const Duration(seconds: 25));
-      if (res.statusCode == 200) {
-        _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
-      }
-    } catch (_) {
-      if (!kIsWeb && _accessToken.isNotEmpty) {
-        await _syncDirectlyWithBearerToken();
-      }
+    if (!kIsWeb && _accessToken.isNotEmpty) {
+      await syncOnAppOpen(pushAfterMerge: true);
+      return;
     }
-    await _saveAndroidLocalStore();
-    notifyListeners();
-  }
 
-  // Direct Android OAuth Bearer fallback when offline from desktop relay
-  Future<CdkIssue> _createIssueOfflineOrDirect({
-    required String platform,
-    required String description,
-    required String evidenceLink,
-    required List<StagedUploadFile> files,
-  }) async {
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-    final maxNum = _issues.fold<int>(
-        1000, (prev, el) => max(prev, el.issueNumber));
-    final nextNum = maxNum + 1;
-    final created = CdkIssue(
-      id: 'iss_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}',
-      issueCode: 'CDK-$nextNum',
-      issueNumber: nextNum,
-      platform: platform,
-      description: description.trim(),
-      evidenceLink: evidenceLink.trim(),
-      status: 'Open',
-      attachments: const <IssueAttachment>[],
-      notes: const <IssueNote>[],
-      createdByEmail: _userEmail,
-      createdByName: _userName,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      statusUpdatedAt: nowIso,
-    );
-    _issues = <CdkIssue>[created, ..._issues];
-    await _saveAndroidLocalStore();
-    if (_accessToken.isNotEmpty) {
-      await _syncDirectlyWithBearerToken();
-    }
-    notifyListeners();
-    return created;
-  }
-
-  Future<void> _syncDirectlyWithBearerToken() async {
-    if (_accessToken.isEmpty) return;
-    final headers = <String, String>{
-      'Authorization': 'Bearer $_accessToken',
-      'Content-Type': 'application/json',
-    };
-
-    // Ensure spreadsheet exists in Drive when signed in directly on Android
-    if (_spreadsheetId.isEmpty) {
-      final q = Uri.encodeQueryComponent(
-          "name = '$spreadsheetTitle' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false");
-      final searchRes = await http.get(
-        Uri.parse(
-            'https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id,webViewLink)&pageSize=1'),
-        headers: headers,
-      );
-      if (searchRes.statusCode == 200) {
-        final files = (jsonDecode(searchRes.body)['files'] as List?) ?? const [];
-        if (files.isNotEmpty) {
-          _spreadsheetId = files.first['id'].toString();
-          _spreadsheetUrl =
-              'https://docs.google.com/spreadsheets/d/$_spreadsheetId/edit';
-        }
-      }
-      if (_spreadsheetId.isEmpty) {
-        final createSheet = await http.post(
-          Uri.parse('https://sheets.googleapis.com/v4/spreadsheets'),
-          headers: headers,
+    final res = await http
+        .post(
+          Uri.parse(
+              '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/notes'),
+          headers: _jsonHeaders(),
           body: jsonEncode({
-            'properties': {'title': spreadsheetTitle},
-            'sheets': [
-              {
-                'properties': {'title': sheetTabName}
-              }
-            ]
+            'text': clean,
+            'authorEmail': _userEmail,
+            'authorName': _userName,
           }),
-        );
-        if (createSheet.statusCode == 200) {
-          final created = jsonDecode(createSheet.body) as Map<String, dynamic>;
-          _spreadsheetId = (created['spreadsheetId'] ?? '').toString();
-          _spreadsheetUrl =
-              'https://docs.google.com/spreadsheets/d/$_spreadsheetId/edit';
-        }
-      }
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
+      notifyListeners();
     }
-    _lastSyncedAt = DateTime.now();
   }
 }

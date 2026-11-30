@@ -5,18 +5,27 @@ package com.cdkmonitor.cdk_issue_monitor
 import android.accounts.Account
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInClient
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Scope
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -26,11 +35,13 @@ class MainActivity : FlutterActivity() {
         private const val LOCAL_STORE_FILE = "cdk_issue_monitor_local_cache.json"
 
         private const val REQ_CHOOSE_ACCOUNT = 7101
-        private const val REQ_GOOGLE_CONSENT = 7102
-        private const val REQ_PICK_FILES = 7103
+        private const val REQ_GOOGLE_SIGN_IN = 7102
+        private const val REQ_GOOGLE_CONSENT = 7103
+        private const val REQ_PICK_FILES = 7104
 
+        private const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         private const val OAUTH_SCOPES =
-            "oauth2:https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets"
+            "oauth2:$DRIVE_FILE_SCOPE https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
     }
 
     private var pendingSignInResult: MethodChannel.Result? = null
@@ -43,13 +54,24 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "signInWithGoogle" -> startNativeGoogleSso(result)
-                    "restoreGoogleSession" -> restoreSavedSession(result)
+                    "restoreGoogleSession" -> {
+                        val invalidateToken = call.argument<String>("invalidateToken")
+                        restoreSavedSession(invalidateToken, result)
+                    }
+                    "getSigningInfo" -> {
+                        result.success(
+                            mapOf(
+                                "packageName" to packageName,
+                                "sha1" to computeSigningSha1(),
+                                "savedEmail" to getSavedEmail()
+                            )
+                        )
+                    }
                     "signOut" -> {
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                            .edit()
-                            .remove(KEY_EMAIL)
-                            .apply()
-                        result.success(mapOf("signedIn" to false))
+                        saveEmail("")
+                        buildGoogleSignInClient().signOut().addOnCompleteListener {
+                            result.success(mapOf("signedIn" to false))
+                        }
                     }
                     "pickFiles" -> openSystemFilePicker(result)
                     "readLocalStore" -> {
@@ -64,6 +86,46 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun buildGoogleSignInClient(): GoogleSignInClient {
+        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            .requestEmail()
+            .requestProfile()
+            .requestScopes(Scope(DRIVE_FILE_SCOPE))
+            .build()
+        return GoogleSignIn.getClient(this, gso)
+    }
+
+    private fun getSavedEmail(): String {
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_EMAIL, "")?.trim() ?: ""
+    }
+
+    private fun saveEmail(email: String) {
+        val edit = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        if (email.isBlank()) edit.remove(KEY_EMAIL) else edit.putString(KEY_EMAIL, email.trim())
+        edit.apply()
+    }
+
+    private fun computeSigningSha1(): String {
+        return try {
+            val bytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val sigs = info.signingInfo?.apkContentsSigners
+                sigs?.firstOrNull()?.toByteArray()
+            } else {
+                val info = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+                info.signatures?.firstOrNull()?.toByteArray()
+            } ?: return ""
+            val md = MessageDigest.getInstance("SHA-1")
+            md.digest(bytes).joinToString(":") { "%02X".format(it) }
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun startNativeGoogleSso(result: MethodChannel.Result) {
@@ -83,6 +145,8 @@ class MainActivity : FlutterActivity() {
                 null
             )
             startActivityForResult(intent, REQ_CHOOSE_ACCOUNT)
+        } catch (_: ActivityNotFoundException) {
+            startActivityForResult(buildGoogleSignInClient().signInIntent, REQ_GOOGLE_SIGN_IN)
         } catch (e: Exception) {
             val res = pendingSignInResult
             pendingSignInResult = null
@@ -90,92 +154,88 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun restoreSavedSession(result: MethodChannel.Result) {
-        val savedEmail = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_EMAIL, "") ?: ""
+    private fun restoreSavedSession(invalidateToken: String?, result: MethodChannel.Result) {
+        val savedEmail = getSavedEmail().ifEmpty {
+            GoogleSignIn.getLastSignedInAccount(this)?.email?.trim() ?: ""
+        }
         if (savedEmail.isEmpty()) {
             result.success(mapOf("signedIn" to false))
             return
         }
-        Thread {
-            var token = ""
-            try {
-                token = GoogleAuthUtil.getToken(
-                    applicationContext,
-                    Account(savedEmail, "com.google"),
-                    OAUTH_SCOPES
-                )
-            } catch (_: Exception) {
-                token = ""
-            }
-            runOnUiThread {
-                result.success(
-                    mapOf(
-                        "signedIn" to true,
-                        "email" to savedEmail,
-                        "displayName" to savedEmail,
-                        "accessToken" to token
-                    )
-                )
-            }
-        }.start()
+        mintTokenForAccount(
+            email = savedEmail,
+            invalidateToken = invalidateToken,
+            allowInteractiveConsent = false,
+            callback = result
+        )
     }
 
-    private fun mintTokenForChosenAccount(email: String) {
-        pendingEmail = email
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_EMAIL, email)
-            .apply()
+    private fun mintTokenForAccount(
+        email: String,
+        invalidateToken: String?,
+        allowInteractiveConsent: Boolean,
+        callback: MethodChannel.Result
+    ) {
+        val cleanEmail = email.trim()
+        pendingEmail = cleanEmail
 
         Thread {
             try {
+                if (!invalidateToken.isNullOrBlank()) {
+                    try {
+                        GoogleAuthUtil.clearToken(applicationContext, invalidateToken)
+                    } catch (_: Exception) {
+                    }
+                }
                 val token = GoogleAuthUtil.getToken(
                     applicationContext,
-                    Account(email, "com.google"),
+                    Account(cleanEmail, "com.google"),
                     OAUTH_SCOPES
                 )
+                saveEmail(cleanEmail)
                 runOnUiThread {
-                    val res = pendingSignInResult
-                    pendingSignInResult = null
-                    res?.success(
+                    callback.success(
                         mapOf(
                             "signedIn" to true,
-                            "email" to email,
-                            "displayName" to email,
+                            "email" to cleanEmail,
+                            "displayName" to cleanEmail,
                             "accessToken" to token
                         )
                     )
                 }
             } catch (recoverable: UserRecoverableAuthException) {
                 val consentIntent = recoverable.intent
-                if (consentIntent != null) {
+                if (allowInteractiveConsent && consentIntent != null) {
                     runOnUiThread {
+                        pendingSignInResult = callback
                         startActivityForResult(consentIntent, REQ_GOOGLE_CONSENT)
                     }
                 } else {
-                    finishAccountOnlySignIn(email)
+                    runOnUiThread {
+                        callback.success(
+                            mapOf(
+                                "signedIn" to false,
+                                "selectedEmail" to cleanEmail,
+                                "needsConsent" to true
+                            )
+                        )
+                    }
                 }
-            } catch (_: Exception) {
-                // Zero-key fallback: complete OS Google Account sign-in seamlessly without asking for OAuth keys
-                finishAccountOnlySignIn(email)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    callback.success(
+                        mapOf(
+                            "signedIn" to false,
+                            "needsOAuthRegistration" to true,
+                            "selectedEmail" to cleanEmail,
+                            "packageName" to packageName,
+                            "sha1" to computeSigningSha1(),
+                            "authError" to (e.localizedMessage ?: e.javaClass.simpleName)
+                        )
+                    )
+                }
             }
         }.start()
-    }
-
-    private fun finishAccountOnlySignIn(email: String) {
-        runOnUiThread {
-            val res = pendingSignInResult
-            pendingSignInResult = null
-            res?.success(
-                mapOf(
-                    "signedIn" to true,
-                    "email" to email,
-                    "displayName" to email,
-                    "accessToken" to ""
-                )
-            )
-        }
     }
 
     private fun openSystemFilePicker(result: MethodChannel.Result) {
@@ -231,28 +291,65 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
 
         if (requestCode == REQ_CHOOSE_ACCOUNT) {
+            val res = pendingSignInResult ?: return
+            pendingSignInResult = null
             if (resultCode == Activity.RESULT_OK && data != null) {
-                val email = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) ?: ""
+                val email = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim() ?: ""
                 if (email.isNotEmpty()) {
-                    mintTokenForChosenAccount(email)
+                    mintTokenForAccount(
+                        email = email,
+                        invalidateToken = null,
+                        allowInteractiveConsent = true,
+                        callback = res
+                    )
                     return
                 }
             }
-            val res = pendingSignInResult
+            res.success(mapOf("signedIn" to false, "canceled" to true))
+            return
+        }
+
+        if (requestCode == REQ_GOOGLE_SIGN_IN) {
+            val res = pendingSignInResult ?: return
             pendingSignInResult = null
-            res?.success(mapOf("signedIn" to false, "canceled" to true))
+            try {
+                val acct = GoogleSignIn.getSignedInAccountFromIntent(data)
+                    .getResult(ApiException::class.java)
+                val email = acct?.email?.trim() ?: ""
+                if (email.isNotEmpty()) {
+                    mintTokenForAccount(
+                        email = email,
+                        invalidateToken = null,
+                        allowInteractiveConsent = true,
+                        callback = res
+                    )
+                    return
+                }
+            } catch (_: Exception) {
+            }
+            res.success(
+                mapOf(
+                    "signedIn" to false,
+                    "needsOAuthRegistration" to true,
+                    "packageName" to packageName,
+                    "sha1" to computeSigningSha1()
+                )
+            )
             return
         }
 
         if (requestCode == REQ_GOOGLE_CONSENT) {
+            val res = pendingSignInResult ?: return
+            pendingSignInResult = null
             if (resultCode == Activity.RESULT_OK && pendingEmail.isNotEmpty()) {
-                mintTokenForChosenAccount(pendingEmail)
-            } else if (pendingEmail.isNotEmpty()) {
-                finishAccountOnlySignIn(pendingEmail)
+                mintTokenForAccount(
+                    email = pendingEmail,
+                    invalidateToken = null,
+                    allowInteractiveConsent = false,
+                    callback = res
+                )
             } else {
-                val res = pendingSignInResult
-                pendingSignInResult = null
-                res?.success(mapOf("signedIn" to false))
+                res.success(mapOf("signedIn" to false, "canceled" to true))
             }
             return
         }

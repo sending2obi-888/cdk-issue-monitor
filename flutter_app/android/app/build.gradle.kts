@@ -29,11 +29,33 @@ android {
         versionName = flutter.versionName
     }
 
+    val hasCdkKeystore = file("cdk-signing.keystore").exists()
+
+    signingConfigs {
+        if (hasCdkKeystore) {
+            create("cdkRelease") {
+                storeFile = file("cdk-signing.keystore")
+                storePassword = "cdkmonitor123"
+                keyAlias = "cdkmonitor"
+                keyPassword = "cdkmonitor123"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = if (hasCdkKeystore) {
+                signingConfigs.getByName("cdkRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasCdkKeystore) {
+                signingConfigs.getByName("cdkRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
