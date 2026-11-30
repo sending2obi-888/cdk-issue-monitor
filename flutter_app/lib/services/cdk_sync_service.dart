@@ -23,7 +23,8 @@ class CdkSyncService extends ChangeNotifier {
   /// Developer-baked Google Cloud OAuth 2.0 Client IDs (so end-users never enter keys).
   static const String embeddedWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_CLIENT_ID',
-    defaultValue: '',
+    defaultValue:
+        '950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o.apps.googleusercontent.com',
   );
   static const String embeddedDeviceClientId = String.fromEnvironment(
     'GOOGLE_DEVICE_CLIENT_ID',

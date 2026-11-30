@@ -201,7 +201,8 @@ function readFileAsBase64(file) {
 }
 
 // Developer-baked Web Google OAuth Client ID (.apps.googleusercontent.com)
-const EMBEDDED_GOOGLE_WEB_CLIENT_ID = '';
+const EMBEDDED_GOOGLE_WEB_CLIENT_ID =
+  '950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o.apps.googleusercontent.com';
 const DRIVE_SCOPE =
   'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
 const GEMINI_SCOPE =
@@ -229,6 +230,8 @@ const DEFAULT_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME/edit';
 const LOCAL_STORAGE_KEY = 'cdk_issue_monitor_standalone_v1';
 const GIS_SESSION_KEY = 'cdk_issue_monitor_gis_session_v1';
+const GIS_LAST_EMAIL_KEY = 'cdk_issue_monitor_gis_last_email_v1';
+const driveBlobUrlCache = new Map();
 const syncChannel =
   typeof BroadcastChannel !== 'undefined'
     ? new BroadcastChannel('cdk_issue_monitor_sync')
@@ -375,8 +378,14 @@ function readGisSession() {
 
 function saveGisSession(s) {
   try {
-    if (!s) localStorage.removeItem(GIS_SESSION_KEY);
-    else localStorage.setItem(GIS_SESSION_KEY, JSON.stringify(s));
+    if (!s) {
+      localStorage.removeItem(GIS_SESSION_KEY);
+    } else {
+      localStorage.setItem(GIS_SESSION_KEY, JSON.stringify(s));
+      if (s.user?.email && s.user.email.includes('@')) {
+        localStorage.setItem(GIS_LAST_EMAIL_KEY, s.user.email);
+      }
+    }
   } catch {}
 }
 
@@ -386,9 +395,14 @@ function launchBrowserGisSignIn(clientId) {
       reject(new Error('Google Sign-In library is still loading — please try again in a second.'));
       return;
     }
+    let emailHint = '';
+    try {
+      emailHint = localStorage.getItem(GIS_LAST_EMAIL_KEY) || '';
+    } catch {}
     const tokenClient = window.google.accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope: DRIVE_SCOPE,
+      hint: emailHint || undefined,
       callback: async (resp) => {
         if (resp.error || !resp.access_token) {
           reject(new Error(resp.error_description || resp.error || 'Google Sign-In canceled.'));
@@ -414,7 +428,7 @@ function launchBrowserGisSignIn(clientId) {
         resolve(session);
       },
     });
-    tokenClient.requestAccessToken({ prompt: '' });
+    tokenClient.requestAccessToken({ prompt: '', hint: emailHint || undefined });
   });
 }
 
@@ -2539,11 +2553,21 @@ function renderIssueDetail(issue) {
   const attachments = Array.isArray(issue.attachments) ? issue.attachments : [];
   const attachmentsCardsHtml = attachments
     .map((att) => {
+      const isGisDirect = resolvedApiBase === 'gis_direct';
       const basePrefix =
-        resolvedApiBase && resolvedApiBase !== 'standalone' ? resolvedApiBase : '';
+        resolvedApiBase &&
+        resolvedApiBase !== 'standalone' &&
+        resolvedApiBase !== 'gis_direct'
+          ? resolvedApiBase
+          : '';
+      const cachedBlobUrl =
+        att.driveFileId && driveBlobUrlCache.has(att.driveFileId)
+          ? driveBlobUrlCache.get(att.driveFileId)
+          : '';
       const localPreviewUrl =
         att.dataUrl ||
-        (att.driveFileId
+        cachedBlobUrl ||
+        (att.driveFileId && !isGisDirect
           ? `${basePrefix}/api/attachments/${encodeURIComponent(att.driveFileId)}`
           : '');
       const driveLink =
@@ -2557,14 +2581,16 @@ function renderIssueDetail(issue) {
       const previewInner =
         isImg && localPreviewUrl
           ? `<img src="${escapeHtml(localPreviewUrl)}" alt="${escapeHtml(att.name)}" loading="lazy" />`
-          : `<span class="attachment-doc-badge">${escapeHtml(ext)}</span>`;
+          : isImg && isGisDirect && att.driveFileId
+            ? `<img data-drive-img-id="${escapeHtml(att.driveFileId)}" alt="${escapeHtml(att.name)}" loading="lazy" style="display:none;" /><span class="attachment-doc-badge" data-drive-badge-id="${escapeHtml(att.driveFileId)}">${escapeHtml(ext)}</span>`
+            : `<span class="attachment-doc-badge">${escapeHtml(ext)}</span>`;
 
       return `
         <div class="attachment-card">
           <div
             class="attachment-preview"
-            data-preview-url="${escapeHtml(isImg ? localPreviewUrl : driveLink)}"
-            data-preview-is-img="${isImg ? '1' : '0'}"
+            data-preview-url="${escapeHtml(isImg && localPreviewUrl ? localPreviewUrl : driveLink)}"
+            data-preview-is-img="${isImg && localPreviewUrl ? '1' : '0'}"
             data-preview-name="${escapeHtml(att.name)}"
             data-preview-drive="${escapeHtml(driveLink)}"
           >
@@ -2804,6 +2830,42 @@ function renderIssueDetail(issue) {
         }
       });
     });
+
+  if (resolvedApiBase === 'gis_direct') {
+    const sess = readGisSession();
+    if (sess?.accessToken) {
+      els.issueDetailContent
+        .querySelectorAll('img[data-drive-img-id]')
+        .forEach(async (imgEl) => {
+          const fid = imgEl.getAttribute('data-drive-img-id');
+          if (!fid) return;
+          try {
+            let blobUrl = driveBlobUrlCache.get(fid);
+            if (!blobUrl) {
+              const r = await fetch(
+                `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fid)}?alt=media`,
+                { headers: { Authorization: `Bearer ${sess.accessToken}` } }
+              );
+              if (!r.ok) return;
+              const blob = await r.blob();
+              blobUrl = URL.createObjectURL(blob);
+              driveBlobUrlCache.set(fid, blobUrl);
+            }
+            imgEl.src = blobUrl;
+            imgEl.style.display = '';
+            const badge = els.issueDetailContent.querySelector(
+              `[data-drive-badge-id="${CSS.escape(fid)}"]`
+            );
+            if (badge) badge.remove();
+            const parentCard = imgEl.closest('[data-preview-url]');
+            if (parentCard) {
+              parentCard.setAttribute('data-preview-url', blobUrl);
+              parentCard.setAttribute('data-preview-is-img', '1');
+            }
+          } catch {}
+        });
+    }
+  }
 }
 
 function formatInsightsBriefMarkdown(r) {
