@@ -68,7 +68,7 @@ class _HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<_HomeShell> {
-  int _selectedIndex = 0; // 0 = Report Issue, 1 = Search & View Issues
+  int _selectedIndex = 1; // Opens directly to Search & View Issues so past tickets appear immediately
   String? _jumpToIssueId;
   bool _permissionDialogOpen = false;
 
@@ -239,6 +239,34 @@ class _HomeShellState extends State<_HomeShell> {
               ],
             ),
             actions: [
+              if (svc.spreadsheetUrl.isNotEmpty && isWide)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: OutlinedButton.icon(
+                    onPressed: () => _openSpreadsheet(svc.spreadsheetUrl),
+                    icon: const Icon(Icons.table_chart_outlined, size: 16),
+                    label: const Text('Google Sheet'),
+                  ),
+                )
+              else if (svc.spreadsheetUrl.isNotEmpty)
+                IconButton(
+                  tooltip: 'Open Google Sheet',
+                  onPressed: () => _openSpreadsheet(svc.spreadsheetUrl),
+                  icon: const Icon(Icons.table_chart_outlined),
+                ),
+              IconButton(
+                tooltip: 'Refresh issues from Google Drive',
+                onPressed: svc.isSyncing
+                    ? null
+                    : () => svc.syncOnAppOpen(pushAfterMerge: svc.signedIn),
+                icon: svc.isSyncing
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.sync_rounded),
+              ),
               if (svc.signedIn) ...[
                 if (!svc.geminiPermissionGranted)
                   IconButton(
@@ -246,26 +274,6 @@ class _HomeShellState extends State<_HomeShell> {
                     onPressed: () => _showGeminiPermissionDialog(context),
                     icon: Icon(Icons.auto_awesome_outlined, color: cs.primary),
                   ),
-                if (svc.spreadsheetUrl.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: OutlinedButton.icon(
-                      onPressed: () => _openSpreadsheet(svc.spreadsheetUrl),
-                      icon: const Icon(Icons.table_chart_outlined, size: 16),
-                      label: const Text('Google Sheet'),
-                    ),
-                  ),
-                IconButton(
-                  tooltip: 'Sync with Google Drive now',
-                  onPressed: svc.isSyncing ? null : () => svc.syncOnAppOpen(),
-                  icon: svc.isSyncing
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.sync_rounded),
-                ),
                 Padding(
                   padding: const EdgeInsets.only(right: 12),
                   child: PopupMenuButton<String>(
@@ -332,76 +340,109 @@ class _HomeShellState extends State<_HomeShell> {
                   padding: const EdgeInsets.only(right: 12),
                   child: FilledButton.tonalIcon(
                     onPressed: svc.isBusy ? null : svc.signInWithGoogle,
-                    icon: const Icon(Icons.login_rounded, size: 18),
-                    label: const Text('Sign in with Google'),
+                    icon: svc.isBusy
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.login_rounded, size: 18),
+                    label: Text(svc.isBusy ? 'Signing in…' : 'Sign in'),
                   ),
                 ),
             ],
             bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(1),
-              child: Divider(height: 1, color: cs.outlineVariant),
-            ),
-          ),
-          body: !svc.signedIn
-              ? _buildSsoGate(context, svc)
-              : Row(
-                  children: [
-                    if (isWide)
-                      NavigationRail(
-                        backgroundColor: Colors.white,
-                        selectedIndex: _selectedIndex,
-                        labelType: NavigationRailLabelType.all,
-                        onDestinationSelected: (idx) =>
-                            setState(() => _selectedIndex = idx),
-                        destinations: [
-                          const NavigationRailDestination(
-                            icon: Icon(Icons.add_circle_outline_rounded),
-                            selectedIcon: Icon(Icons.add_circle_rounded),
-                            label: Text('Report Issue'),
-                          ),
-                          NavigationRailDestination(
-                            icon: Badge(
-                              isLabelVisible: svc.issues.isNotEmpty,
-                              label: Text('${svc.issues.length}'),
-                              child: const Icon(Icons.manage_search_rounded),
+              preferredSize: Size.fromHeight(svc.signedIn ? 1 : 37),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Divider(height: 1, color: cs.outlineVariant),
+                  if (!svc.signedIn)
+                    Container(
+                      width: double.infinity,
+                      color: const Color(0xFFEFF6FF),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 7),
+                      child: Row(
+                        children: [
+                          Icon(Icons.visibility_outlined,
+                              size: 16, color: cs.primary),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Viewing live shared tickets (${svc.issues.length}) • Sign in with Google to add or edit',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: cs.primary,
+                              ),
                             ),
-                            label: const Text('Search & View'),
-                          ),
-                          const NavigationRailDestination(
-                            icon: Icon(Icons.psychology_outlined),
-                            selectedIcon: Icon(Icons.psychology_rounded),
-                            label: Text('Gemini Insights'),
                           ),
                         ],
                       ),
-                    if (isWide)
-                      VerticalDivider(width: 1, color: cs.outlineVariant),
-                    Expanded(
-                      child: _selectedIndex == 0
-                          ? ReportIssueScreen(
-                              onIssueCreated: (createdId) {
-                                setState(() {
-                                  _jumpToIssueId = createdId;
-                                  _selectedIndex = 1;
-                                });
-                              },
-                            )
-                          : _selectedIndex == 1
-                              ? SearchIssuesScreen(
-                                  initialSelectedIssueId: _jumpToIssueId,
-                                )
-                              : GeminiInsightsScreen(
-                                  onJumpToIssue: (issueId) {
-                                    setState(() {
-                                      _jumpToIssueId = issueId;
-                                      _selectedIndex = 1;
-                                    });
-                                  },
-                                ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          body: Row(
+            children: [
+              if (isWide)
+                NavigationRail(
+                  backgroundColor: Colors.white,
+                  selectedIndex: _selectedIndex,
+                  labelType: NavigationRailLabelType.all,
+                  onDestinationSelected: (idx) =>
+                      setState(() => _selectedIndex = idx),
+                  destinations: [
+                    const NavigationRailDestination(
+                      icon: Icon(Icons.add_circle_outline_rounded),
+                      selectedIcon: Icon(Icons.add_circle_rounded),
+                      label: Text('Report Issue'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Badge(
+                        isLabelVisible: svc.issues.isNotEmpty,
+                        label: Text('${svc.issues.length}'),
+                        child: const Icon(Icons.manage_search_rounded),
+                      ),
+                      label: const Text('Search & View'),
+                    ),
+                    const NavigationRailDestination(
+                      icon: Icon(Icons.psychology_outlined),
+                      selectedIcon: Icon(Icons.psychology_rounded),
+                      label: Text('Gemini Insights'),
                     ),
                   ],
                 ),
-          bottomNavigationBar: (!svc.signedIn || isWide)
+              if (isWide) VerticalDivider(width: 1, color: cs.outlineVariant),
+              Expanded(
+                child: _selectedIndex == 0
+                    ? ReportIssueScreen(
+                        onIssueCreated: (createdId) {
+                          setState(() {
+                            _jumpToIssueId = createdId;
+                            _selectedIndex = 1;
+                          });
+                        },
+                      )
+                    : _selectedIndex == 1
+                        ? SearchIssuesScreen(
+                            initialSelectedIssueId: _jumpToIssueId,
+                          )
+                        : GeminiInsightsScreen(
+                            onJumpToIssue: (issueId) {
+                              setState(() {
+                                _jumpToIssueId = issueId;
+                                _selectedIndex = 1;
+                              });
+                            },
+                          ),
+              ),
+            ],
+          ),
+          bottomNavigationBar: isWide
               ? null
               : NavigationBar(
                   selectedIndex: _selectedIndex,
@@ -430,81 +471,6 @@ class _HomeShellState extends State<_HomeShell> {
                 ),
         );
       },
-    );
-  }
-
-  Widget _buildSsoGate(BuildContext context, CdkSyncService svc) {
-    final cs = Theme.of(context).colorScheme;
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: Card(
-          elevation: 0,
-          margin: const EdgeInsets.all(20),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-            side: BorderSide(color: cs.outlineVariant),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(32),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 56,
-                  height: 56,
-                  decoration: BoxDecoration(
-                    color: cs.primaryContainer,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(
-                    Icons.verified_user_outlined,
-                    color: cs.primary,
-                    size: 28,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Sign in with Google',
-                  style: Theme.of(context)
-                      .textTheme
-                      .headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'No API keys or OAuth keys required. Your CDK issue database, uploaded evidence files, and live Google Spreadsheet are stored directly in your own Google Drive and sync automatically on every device.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: cs.onSurfaceVariant, height: 1.5),
-                ),
-                if (svc.lastError != null && svc.lastError!.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    svc.lastError!,
-                    style: TextStyle(color: cs.error, fontSize: 12.5),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-                const SizedBox(height: 24),
-                FilledButton.icon(
-                  onPressed: svc.isBusy ? null : svc.signInWithGoogle,
-                  icon: svc.isBusy
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.account_circle_outlined),
-                  label: Text(svc.isBusy
-                      ? 'Signing in & preparing Google Sheet…'
-                      : 'Continue with Google Single Sign-On'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

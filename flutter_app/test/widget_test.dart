@@ -82,11 +82,12 @@ void main() {
     expect(report.toMarkdownBrief(), contains('Preston Automotive Group'));
   });
 
-  testWidgets('CDK Issue Monitor renders Google SSO gate cleanly',
+  testWidgets('CDK Issue Monitor opens directly to Search & View workspace even when signed out',
       (WidgetTester tester) async {
     await tester.pumpWidget(const CdkIssueMonitorApp());
     expect(find.text('CDK Issue Monitor'), findsOneWidget);
-    expect(find.text('Continue with Google Single Sign-On'), findsOneWidget);
+    expect(find.text('Search & View'), findsWidgets);
+    expect(find.text('Sign in'), findsOneWidget);
   });
 
   testWidgets('ReportIssueScreen renders Multi-Issue Gemini field and permission button',

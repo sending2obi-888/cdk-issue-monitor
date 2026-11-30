@@ -210,15 +210,15 @@ const server = http.createServer(async (req, res) => {
     const pathname = urlObj.pathname;
     const bearer = extractBearer(req);
 
-    // 1. Health & Auth Status
+    // 1. Health & Auth Status (always includes past tickets & insights even when signed out)
     if (req.method === 'GET' && pathname === '/api/auth/status') {
       const status = await getAuthAndSyncStatus();
       sendJson(res, 200, {
         ok: true,
         app: 'cdk-issue-monitor',
         ...status,
-        issues: status.signedIn ? listAllIssues() : [],
-        latestInsights: status.signedIn ? getLatestInsightsLocal() : null,
+        issues: listAllIssues(),
+        latestInsights: getLatestInsightsLocal(),
       });
       return;
     }
@@ -242,31 +242,27 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 3. Sign Out
+    // 3. Sign Out (retains read-only visibility of past tickets)
     if (req.method === 'POST' && pathname === '/api/auth/signout') {
       signOutSession();
-      sendJson(res, 200, { ok: true, signedIn: false });
+      const status = await getAuthAndSyncStatus();
+      sendJson(res, 200, {
+        ok: true,
+        signedIn: false,
+        ...status,
+        issues: listAllIssues(),
+        latestInsights: getLatestInsightsLocal(),
+      });
       return;
     }
 
-    // 4. Automatic App-Open / Multi-Device Sync
+    // 4. Automatic App-Open / Multi-Device Sync (syncs read-only feed even when signed out)
     if (req.method === 'POST' && pathname === '/api/sync') {
-      if (!isSessionSignedIn() && !bearer) {
-        const status = await getAuthAndSyncStatus();
-        sendJson(res, 200, {
-          ok: false,
-          signedIn: false,
-          reason: 'Sign in with Google to sync your Drive database.',
-          ...status,
-          issues: [],
-        });
-        return;
-      }
-
       const syncRes = await syncAllWithGoogleDrive({ bearerToken: bearer });
       const status = await getAuthAndSyncStatus();
       sendJson(res, 200, {
         ...syncRes,
+        ok: true,
         ...status,
         issues: listAllIssues(),
         latestInsights: getLatestInsightsLocal(),
@@ -277,13 +273,14 @@ const server = http.createServer(async (req, res) => {
     // 5. List / Search Issues
     if (req.method === 'GET' && pathname === '/api/issues') {
       const status = await getAuthAndSyncStatus();
-      const all = status.signedIn || bearer ? listAllIssues() : [];
+      const all = listAllIssues();
       const filtered = filterIssues(all, urlObj);
       sendJson(res, 200, {
         ok: true,
         ...status,
         totalCount: all.length,
         issues: filtered,
+        latestInsights: getLatestInsightsLocal(),
       });
       return;
     }
@@ -1062,14 +1059,10 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(
     `[CDK Issue Monitor] Server running at http://localhost:${PORT} (Google Drive + Sheets Sync Ready)`
   );
-  if (isSessionSignedIn()) {
-    syncAllWithGoogleDrive().catch((err) => {
-      console.warn('[Initial Drive Sync]', err?.message || err);
-    });
-  }
+  syncAllWithGoogleDrive().catch((err) => {
+    console.warn('[Initial Drive Sync]', err?.message || err);
+  });
   setInterval(() => {
-    if (isSessionSignedIn()) {
-      syncAllWithGoogleDrive().catch(() => {});
-    }
+    syncAllWithGoogleDrive().catch(() => {});
   }, 20000);
 });

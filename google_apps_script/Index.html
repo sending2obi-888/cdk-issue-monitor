@@ -1687,16 +1687,16 @@ body {
         <button
           type="button"
           id="nav-report-tab"
-          class="nav-tab active"
-          aria-selected="true"
+          class="nav-tab"
+          aria-selected="false"
         >
           Report Issue
         </button>
         <button
           type="button"
           id="nav-issues-tab"
-          class="nav-tab"
-          aria-selected="false"
+          class="nav-tab active"
+          aria-selected="true"
         >
           Search &amp; View Issues
           <span id="nav-issues-count" class="nav-count-badge">0</span>
@@ -1720,9 +1720,9 @@ body {
         <button
           type="button"
           id="manual-sync-btn"
-          class="icon-btn hidden"
-          title="Sync with Google Drive &amp; Google Sheets now"
-          aria-label="Sync with Google Drive now"
+          class="icon-btn"
+          title="Refresh issues from Google Drive &amp; Google Sheets"
+          aria-label="Refresh issues now"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
@@ -1734,10 +1734,10 @@ body {
 
         <a
           id="open-google-sheet-btn"
-          href="#"
+          href="https://docs.google.com/spreadsheets/d/18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME/edit"
           target="_blank"
           rel="noopener noreferrer"
-          class="sheet-link-btn hidden"
+          class="sheet-link-btn"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="3" width="18" height="18" rx="2"/>
@@ -1768,7 +1768,7 @@ body {
   </header>
 
   <main class="main-container">
-    <!-- Google Single Sign-On Gate (Zero API Keys / Zero OAuth Keys) -->
+    <!-- Optional Sign-In Card (kept hidden; workspace opens directly to show past tickets) -->
     <section id="sso-gate-section" class="sso-gate-card hidden" aria-labelledby="sso-gate-heading">
       <div class="sso-gate-icon">
         <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -1780,35 +1780,15 @@ body {
       <p>
         Monitor CDK Website and Mobile App issues with zero setup. No API keys or OAuth keys required.
       </p>
-      <ul class="sso-feature-list">
-        <li>
-          <span class="sso-check">✓</span>
-          <span>Stores your entire issue database &amp; uploaded evidence files directly in your own <strong>Google Drive</strong></span>
-        </li>
-        <li>
-          <span class="sso-check">✓</span>
-          <span>Automatically creates and updates a live <strong>Google Spreadsheet</strong> showing all issues, statuses, and notes</span>
-        </li>
-        <li>
-          <span class="sso-check">✓</span>
-          <span>Syncs automatically every time you open the app on any laptop, Chromebook, tablet, or phone</span>
-        </li>
-      </ul>
       <button type="button" id="gate-google-signin-btn" class="google-sso-btn large">
-        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
-          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
-          <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
-          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
-        </svg>
         <span>Continue with Google Single Sign-On</span>
       </button>
     </section>
 
-    <!-- Authenticated Workspace -->
-    <div id="authenticated-workspace" class="hidden">
+    <!-- Main Workspace (Always Visible — Shows Past Tickets Immediately Without Sign-In) -->
+    <div id="authenticated-workspace">
       <!-- PAGE 1: INPUTTING AN ISSUE -->
-      <section id="page-report-issue" class="form-shell" aria-labelledby="report-page-heading">
+      <section id="page-report-issue" class="form-shell hidden" aria-labelledby="report-page-heading">
         <div class="page-heading">
           <h1 id="report-page-heading">Log a CDK Issue</h1>
           <p>
@@ -1982,7 +1962,7 @@ body {
       </section>
 
       <!-- PAGE 2: SEARCHING AND VIEWING ISSUES -->
-      <section id="page-search-issues" class="hidden" aria-labelledby="search-page-heading">
+      <section id="page-search-issues" aria-labelledby="search-page-heading">
         <div class="page-heading">
           <h1 id="search-page-heading">Search &amp; View CDK Issues</h1>
           <p>
@@ -2151,7 +2131,7 @@ const state = {
   spreadsheetId: '',
   lastSyncedAt: null,
   syncing: false,
-  activePage: 'report', // 'report' | 'issues' | 'insights'
+  activePage: 'issues', // 'report' | 'issues' | 'insights'
   issues: [],
   latestInsights: null,
   insightsPlatformScope: 'All Platforms',
@@ -2758,10 +2738,190 @@ async function driveEnsureFolderBrowser(token, name, parentId = '') {
   return created.id;
 }
 
+function normalizeSheetTimestamp(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return new Date().toISOString();
+  // Convert "2026-11-30 01:54:39 UTC" -> ISO 8601
+  const utcMatch = s.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s*UTC$/i);
+  if (utcMatch) return `${utcMatch[1]}T${utcMatch[2]}Z`;
+  const parsed = new Date(s);
+  return Number.isNaN(parsed.getTime()) ? s : parsed.toISOString();
+}
+
+function parseNotesFromSheetCell(cellText = '') {
+  const raw = String(cellText || '').trim();
+  if (!raw || /^no notes yet$/i.test(raw)) return [];
+  return raw
+    .split(/\r?\n+/)
+    .map((line, idx) => {
+      const m = line.match(/^\[(.*?)\s+-\s+(.*?)\]\s*(.*)$/);
+      if (m) {
+        return {
+          id: `sheet_note_${idx}_${m[1]}`,
+          createdAt: normalizeSheetTimestamp(m[1]),
+          authorName: m[2].trim(),
+          authorEmail: m[2].includes('@') ? m[2].trim() : '',
+          text: m[3].trim(),
+        };
+      }
+      return {
+        id: `sheet_note_${idx}`,
+        createdAt: '',
+        authorName: 'Team Member',
+        authorEmail: '',
+        text: line.trim(),
+      };
+    })
+    .filter((n) => n.text.length > 0);
+}
+
+function parseAttachmentsFromSheetCell(cellText = '') {
+  const raw = String(cellText || '').trim();
+  if (!raw || /^none$/i.test(raw)) return [];
+  return raw
+    .split(/\r?\n+/)
+    .map((line, idx) => {
+      const m = line.match(/^(.*?)\s*\((https?:\/\/[^)]+)\)\s*$/);
+      const name = (m ? m[1] : line).trim();
+      const webViewLink = m ? m[2].trim() : '';
+      const idMatch = webViewLink.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+      const driveFileId = idMatch ? idMatch[1] : '';
+      const ext = (name.split('.').pop() || '').toLowerCase();
+      const mimeType = ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext)
+        ? `image/${ext === 'jpg' ? 'jpeg' : ext}`
+        : 'application/octet-stream';
+      return {
+        id: driveFileId || `sheet_att_${idx}`,
+        name,
+        mimeType,
+        size: 0,
+        driveFileId,
+        webViewLink,
+        uploadedAt: '',
+      };
+    })
+    .filter((a) => a.name.length > 0);
+}
+
+async function fetchPublicReadOnlyTrackerBrowser() {
+  const store = readStandaloneStore();
+  const sheetId = store.spreadsheetId || '18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME';
+  try {
+    const res = await fetch(
+      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+        sheetId
+      )}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(SHEET_TAB)}`,
+      { cache: 'no-store' }
+    );
+    if (res.ok) {
+      const text = await res.text();
+      const fb = text.indexOf('{');
+      const lb = text.lastIndexOf('}');
+      if (fb >= 0 && lb > fb) {
+        const gviz = JSON.parse(text.slice(fb, lb + 1));
+        const rows = gviz?.table?.rows || [];
+        const parsedSheetIssues = [];
+        for (const r of rows) {
+          const c = (idx) => {
+            const cell = r?.c?.[idx];
+            if (!cell || cell.v === null || cell.v === undefined) return '';
+            return String(cell.f || cell.v).trim();
+          };
+          const code = c(0);
+          if (!/^CDK-\d+$/i.test(code)) continue;
+          const num = Number(code.replace(/^CDK-/i, '')) || 1001;
+          const reporterRaw = c(8);
+          const emailMatch = reporterRaw.match(/<([^>]+)>/) || reporterRaw.match(/([^\s<>]+@[^\s<>]+)/);
+          const email = emailMatch ? emailMatch[1] : reporterRaw;
+          const createdAt = normalizeSheetTimestamp(c(9));
+          const updatedAt = normalizeSheetTimestamp(c(10)) || createdAt;
+          parsedSheetIssues.push({
+            id: `readonly_sheet_${code.toUpperCase()}`,
+            issueCode: code.toUpperCase(),
+            issueNumber: num,
+            platform: c(1) === 'Mobile App' ? 'Mobile App' : 'Website',
+            status: STATUS_OPTIONS.includes(c(2)) ? c(2) : 'Open',
+            description: c(3),
+            notes: parseNotesFromSheetCell(c(4)),
+            evidenceLink: c(6),
+            attachments: parseAttachmentsFromSheetCell(c(7)),
+            createdByEmail: email,
+            createdByName: reporterRaw.replace(/\s*<[^>]+>/, '').trim() || email,
+            createdAt,
+            updatedAt,
+            statusUpdatedAt: updatedAt,
+          });
+        }
+        if (parsedSheetIssues.length > 0) {
+          // Merge with any previously cached real Drive issues by issueCode without duplicating
+          const existingByCode = new Map();
+          for (const ex of store.issues || []) {
+            if (ex?.issueCode) existingByCode.set(ex.issueCode.toUpperCase(), ex);
+          }
+          const combined = [];
+          const seenCodes = new Set();
+          for (const si of parsedSheetIssues) {
+            seenCodes.add(si.issueCode);
+            const ex = existingByCode.get(si.issueCode);
+            if (ex && !String(ex.id).startsWith('readonly_sheet_')) {
+              const sheetNewer = String(si.updatedAt || '') > String(ex.updatedAt || '');
+              combined.push({
+                ...ex,
+                platform: sheetNewer ? si.platform : ex.platform,
+                status: sheetNewer ? si.status : ex.status,
+                description: sheetNewer ? si.description : ex.description,
+                notes: (si.notes?.length || 0) >= (ex.notes?.length || 0) ? si.notes : ex.notes,
+                attachments: ex.attachments?.length ? ex.attachments : si.attachments,
+                updatedAt: sheetNewer ? si.updatedAt : ex.updatedAt,
+              });
+            } else {
+              combined.push(si);
+            }
+          }
+          for (const ex of store.issues || []) {
+            const codeKey = String(ex?.issueCode || '').toUpperCase();
+            if (codeKey && !seenCodes.has(codeKey) && !String(ex.id).startsWith('readonly_sheet_')) {
+              combined.push(ex);
+            }
+          }
+          combined.sort((a, b) => Number(b.issueNumber || 0) - Number(a.issueNumber || 0));
+          store.issues = combined;
+          store.spreadsheetId = sheetId;
+          store.spreadsheetUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
+          writeStandaloneStore(store);
+        }
+      }
+    }
+  } catch {}
+  return {
+    ok: true,
+    signedIn: false,
+    user: null,
+    spreadsheetId: store.spreadsheetId || sheetId,
+    spreadsheetUrl: store.spreadsheetUrl || DEFAULT_SHEET_URL,
+    lastSyncedAt: store.lastSyncedAt || new Date().toISOString(),
+    issues: store.issues || [],
+    latestInsights: store.latestInsights || null,
+  };
+}
+
 function mergeIssueListsConflictFree(localIssues = [], remoteIssues = [], deletedIssueIds = {}) {
+  const remoteCodes = new Set(
+    (remoteIssues || [])
+      .map((r) => String(r?.issueCode || '').toUpperCase())
+      .filter(Boolean)
+  );
   const byId = new Map();
   for (const loc of localIssues) {
-    if (loc?.id && !deletedIssueIds[loc.id]) byId.set(loc.id, loc);
+    if (!loc?.id || deletedIssueIds[loc.id]) continue;
+    // Drop synthetic read-only sheet placeholders once real Drive DB records arrive
+    if (
+      String(loc.id).startsWith('readonly_sheet_') &&
+      remoteCodes.has(String(loc.issueCode || '').toUpperCase())
+    ) {
+      continue;
+    }
+    byId.set(loc.id, loc);
   }
   for (const ri of remoteIssues) {
     if (!ri?.id || deletedIssueIds[ri.id]) continue;
@@ -2771,7 +2931,7 @@ function mergeIssueListsConflictFree(localIssues = [], remoteIssues = [], delete
     } else {
       const notesMap = new Map();
       for (const n of [...(loc.notes || []), ...(ri.notes || [])]) {
-        if (n?.id) notesMap.set(n.id, n);
+        if (n?.id && !String(n.id).startsWith('sheet_note_')) notesMap.set(n.id, n);
       }
       const notes = Array.from(notesMap.values()).sort((a, b) =>
         String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
@@ -2817,6 +2977,10 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
   store.signedIn = true;
   store.user = session.user;
   store.deletedIssueIds = store.deletedIssueIds || {};
+  // Strip read-only sheet placeholders before merging authoritative Drive DB
+  store.issues = (store.issues || []).filter(
+    (i) => !String(i?.id || '').startsWith('readonly_sheet_')
+  );
 
   for (const dbMeta of [...dbFiles].reverse()) {
     const dl = await fetch(
@@ -3262,7 +3426,7 @@ async function handleGisDirectApi(url, options = {}) {
   let session = readGisSession();
 
   if (url === '/api/auth/status') {
-    if (!session) return { ok: true, signedIn: false, issues: [] };
+    if (!session) return fetchPublicReadOnlyTrackerBrowser();
     const cached = readStandaloneStore();
     return { ok: true, ...cached, signedIn: true, user: session.user };
   }
@@ -3272,13 +3436,23 @@ async function handleGisDirectApi(url, options = {}) {
   }
   if (url === '/api/auth/signout') {
     saveGisSession(null);
-    return { ok: true, signedIn: false };
-  }
-  if (!session) {
-    throw new Error('Please sign in with Google first.');
+    const store = readStandaloneStore();
+    store.signedIn = false;
+    writeStandaloneStore(store);
+    return {
+      ok: true,
+      signedIn: false,
+      issues: store.issues || [],
+      latestInsights: store.latestInsights || null,
+      spreadsheetUrl: store.spreadsheetUrl || DEFAULT_SHEET_URL,
+    };
   }
   if (url === '/api/sync') {
+    if (!session) return fetchPublicReadOnlyTrackerBrowser();
     return syncBrowserDirectWithGoogleDrive(session);
+  }
+  if (!session) {
+    throw new Error('Please sign in with Google to add or edit issues.');
   }
   if (url === '/api/issues/insights' && method === 'POST') {
     const platformScope = String(body.platformScope || 'All Platforms');
@@ -3596,7 +3770,8 @@ async function handleStandaloneApi(url, options = {}) {
   const store = readStandaloneStore();
 
   if (url === '/api/auth/status') {
-    return { ok: true, ...store, issues: store.signedIn ? store.issues : [] };
+    if (!store.signedIn) return fetchPublicReadOnlyTrackerBrowser();
+    return { ok: true, ...store, issues: store.issues || [] };
   }
   if (url === '/api/auth/google-sso') {
     store.signedIn = true;
@@ -3606,9 +3781,15 @@ async function handleStandaloneApi(url, options = {}) {
   if (url === '/api/auth/signout') {
     store.signedIn = false;
     writeStandaloneStore(store);
-    return { ok: true, signedIn: false };
+    return {
+      ok: true,
+      signedIn: false,
+      issues: store.issues || [],
+      latestInsights: store.latestInsights || null,
+    };
   }
   if (url === '/api/sync') {
+    if (!store.signedIn) return fetchPublicReadOnlyTrackerBrowser();
     writeStandaloneStore(store);
     return { ok: true, ...store, syncedAt: store.lastSyncedAt };
   }
@@ -3911,6 +4092,9 @@ function setReportPlatformSelection(platform) {
 }
 
 function applyServerState(data) {
+  const prevSelectedCode =
+    state.issues.find((it) => it.id === state.selectedIssueId)?.issueCode || '';
+
   if (typeof data.signedIn === 'boolean') {
     state.signedIn = data.signedIn;
   }
@@ -3932,7 +4116,14 @@ function applyServerState(data) {
       state.selectedIssueId &&
       !state.issues.some((it) => it.id === state.selectedIssueId)
     ) {
-      state.selectedIssueId = state.issues[0]?.id || null;
+      const byCode = prevSelectedCode
+        ? state.issues.find(
+            (it) =>
+              String(it.issueCode || '').toUpperCase() ===
+              prevSelectedCode.toUpperCase()
+          )
+        : null;
+      state.selectedIssueId = byCode?.id || state.issues[0]?.id || null;
     } else if (!state.selectedIssueId && state.issues.length > 0) {
       state.selectedIssueId = state.issues[0].id;
     }
@@ -3959,30 +4150,34 @@ async function syncOnAppOpenOrResume(force = false) {
   lastAutoSyncMs = now;
 
   try {
+    state.syncing = true;
+    setSyncIndicator('syncing', 'Loading latest issues…');
     const statusData = await apiJson('/api/auth/status');
     applyServerState(statusData);
 
     if (!statusData.signedIn) {
+      state.syncing = false;
+      setSyncIndicator(
+        'ok',
+        `Viewing Live Tickets (${state.issues.length}) • Sign in to edit`
+      );
       return;
     }
 
-    state.syncing = true;
     setSyncIndicator('syncing', 'Syncing with Google Drive…');
     const syncData = await apiJson('/api/sync', { method: 'POST', body: '{}' });
     state.syncing = false;
     applyServerState(syncData);
-    if (resolvedApiBase === 'standalone') {
-      setSyncIndicator('error', 'Local Browser Only (Drive Web OAuth ID pending)');
-    } else {
-      setSyncIndicator(
-        'ok',
-        `Synced • ${formatRelativeTime(state.lastSyncedAt || new Date().toISOString())}`
-      );
-    }
+    setSyncIndicator(
+      'ok',
+      `Synced • ${formatRelativeTime(state.lastSyncedAt || new Date().toISOString())}`
+    );
   } catch (err) {
     state.syncing = false;
     if (state.signedIn) {
       setSyncIndicator('error', 'Sync retry needed');
+    } else {
+      setSyncIndicator('ok', `Viewing Tickets (${state.issues.length})`);
     }
     console.warn('[AutoSync]', err.message);
   }
@@ -3991,9 +4186,11 @@ async function syncOnAppOpenOrResume(force = false) {
 async function handleGoogleSignIn() {
   try {
     els.headerSigninBtn.disabled = true;
-    els.gateSigninBtn.disabled = true;
-    els.gateSigninBtn.querySelector('span').textContent =
-      'Signing in & preparing Google Sheet…';
+    if (els.gateSigninBtn) {
+      els.gateSigninBtn.disabled = true;
+      const sp = els.gateSigninBtn.querySelector('span');
+      if (sp) sp.textContent = 'Signing in & syncing Google Drive…';
+    }
 
     const data = await apiJson('/api/auth/google-sso', {
       method: 'POST',
@@ -4003,37 +4200,66 @@ async function handleGoogleSignIn() {
     applyServerState(data);
     setSyncIndicator('ok', 'Synced with Google Drive & Sheet');
     showToast(
-      `Signed in as ${data.user?.email || 'Google User'}. Spreadsheet ready in Google Drive!`
+      `Signed in as ${data.user?.email || 'Google User'}. Synced with Google Drive!`
     );
     if (!state.geminiGranted && !state.geminiPromptShown) {
       state.geminiPromptShown = true;
       openGeminiPermissionModal();
     }
+    return true;
   } catch (err) {
     showToast(err.message || 'Google Sign-In could not complete.');
+    return false;
   } finally {
     els.headerSigninBtn.disabled = false;
-    els.gateSigninBtn.disabled = false;
-    els.gateSigninBtn.querySelector('span').textContent =
-      'Continue with Google Single Sign-On';
+    if (els.gateSigninBtn) {
+      els.gateSigninBtn.disabled = false;
+      const sp = els.gateSigninBtn.querySelector('span');
+      if (sp) sp.textContent = 'Continue with Google Single Sign-On';
+    }
   }
+}
+
+async function ensureSignedInBeforeWrite(issueId = null) {
+  const prevCode = issueId
+    ? state.issues.find((i) => i.id === issueId)?.issueCode || ''
+    : '';
+  if (!state.signedIn) {
+    showToast('Sign in with Google to save changes to the shared tracker.');
+    const ok = await handleGoogleSignIn();
+    if (!ok || !state.signedIn) return null;
+  }
+  if (!issueId) return true;
+  if (state.issues.some((i) => i.id === issueId)) return issueId;
+  if (prevCode) {
+    const mapped = state.issues.find(
+      (i) => String(i.issueCode || '').toUpperCase() === prevCode.toUpperCase()
+    );
+    if (mapped) return mapped.id;
+  }
+  return issueId;
 }
 
 async function handleSignOut() {
   try {
-    await apiJson('/api/auth/signout', { method: 'POST', body: '{}' });
+    const res = await apiJson('/api/auth/signout', { method: 'POST', body: '{}' });
     state.signedIn = false;
     state.user = null;
-    state.issues = [];
-    state.selectedIssueId = null;
+    if (Array.isArray(res?.issues) && res.issues.length > 0) {
+      state.issues = res.issues;
+    }
     state.geminiGranted = false;
     state.geminiAccessToken = '';
     state.geminiPromptShown = false;
     try {
       localStorage.removeItem(GEMINI_GRANTED_KEY);
     } catch {}
+    setSyncIndicator(
+      'ok',
+      `Viewing Live Tickets (${state.issues.length}) • Sign in to edit`
+    );
     renderAll();
-    showToast('Signed out.');
+    showToast('Signed out — past tickets remain visible.');
   } catch (err) {
     showToast(err.message);
   }
@@ -4121,6 +4347,8 @@ function renderMultiIssuePreview() {
 }
 
 async function ensureGeminiPermissionBeforeParse() {
+  const authed = await ensureSignedInBeforeWrite();
+  if (!authed) return false;
   if (state.geminiGranted) return true;
   return openGeminiPermissionModal();
 }
@@ -4343,6 +4571,9 @@ async function handleReportIssueSubmit(e) {
     return;
   }
 
+  const authed = await ensureSignedInBeforeWrite();
+  if (!authed) return;
+
   try {
     els.submitIssueBtn.disabled = true;
     els.submitIssueBtn.querySelector('span').textContent =
@@ -4402,7 +4633,9 @@ async function handleReportIssueSubmit(e) {
 // Page 2: Status Updates, Auto-Syncing Notes & Additional File Uploads
 // ============================================================================
 async function handlePlatformChange(issueId, newPlatform) {
-  const target = state.issues.find((i) => i.id === issueId);
+  const realId = await ensureSignedInBeforeWrite(issueId);
+  if (!realId) return;
+  const target = state.issues.find((i) => i.id === realId);
   if (!target || target.platform === newPlatform) return;
 
   const prevPlatform = target.platform;
@@ -4416,7 +4649,7 @@ async function handlePlatformChange(issueId, newPlatform) {
   setSyncIndicator('syncing', 'Syncing platform to Drive & Sheet…');
 
   try {
-    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/platform`, {
+    const res = await apiJson(`/api/issues/${encodeURIComponent(realId)}/platform`, {
       method: 'PATCH',
       body: JSON.stringify({ platform: newPlatform }),
     });
@@ -4432,14 +4665,16 @@ async function handlePlatformChange(issueId, newPlatform) {
 }
 
 async function handleDescriptionChange(issueId, descInputEl, saveBtnEl) {
-  const target = state.issues.find((i) => i.id === issueId);
-  if (!target) return;
   const cleanDesc = descInputEl.value.trim();
   if (!cleanDesc) {
     descInputEl.focus();
     showToast('Issue description cannot be empty.');
     return;
   }
+  const realId = await ensureSignedInBeforeWrite(issueId);
+  if (!realId) return;
+  const target = state.issues.find((i) => i.id === realId);
+  if (!target) return;
   if (cleanDesc === target.description) {
     state.editingDescIssueId = null;
     renderIssuesPage();
@@ -4455,7 +4690,7 @@ async function handleDescriptionChange(issueId, descInputEl, saveBtnEl) {
 
   try {
     if (saveBtnEl) saveBtnEl.disabled = true;
-    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/description`, {
+    const res = await apiJson(`/api/issues/${encodeURIComponent(realId)}/description`, {
       method: 'PATCH',
       body: JSON.stringify({ description: cleanDesc }),
     });
@@ -4471,7 +4706,9 @@ async function handleDescriptionChange(issueId, descInputEl, saveBtnEl) {
 }
 
 async function handleStatusChange(issueId, newStatus) {
-  const target = state.issues.find((i) => i.id === issueId);
+  const realId = await ensureSignedInBeforeWrite(issueId);
+  if (!realId) return;
+  const target = state.issues.find((i) => i.id === realId);
   if (!target || target.status === newStatus) return;
 
   const prevStatus = target.status;
@@ -4481,7 +4718,7 @@ async function handleStatusChange(issueId, newStatus) {
   setSyncIndicator('syncing', 'Syncing status to Drive & Sheet…');
 
   try {
-    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/status`, {
+    const res = await apiJson(`/api/issues/${encodeURIComponent(realId)}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status: newStatus }),
     });
@@ -4502,13 +4739,15 @@ async function handleAddNote(issueId, noteInputEl, submitBtnEl) {
     noteInputEl.focus();
     return;
   }
+  const realId = await ensureSignedInBeforeWrite(issueId);
+  if (!realId) return;
 
   try {
     submitBtnEl.disabled = true;
     submitBtnEl.textContent = 'Saving & Syncing…';
     setSyncIndicator('syncing', 'Syncing note to Drive & Sheet…');
 
-    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/notes`, {
+    const res = await apiJson(`/api/issues/${encodeURIComponent(realId)}/notes`, {
       method: 'POST',
       body: JSON.stringify({ text }),
     });
@@ -4527,6 +4766,8 @@ async function handleAddNote(issueId, noteInputEl, submitBtnEl) {
 async function handleAdditionalFilesOnIssue(issueId, fileList) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
+  const realId = await ensureSignedInBeforeWrite(issueId);
+  if (!realId) return;
   try {
     setSyncIndicator('syncing', 'Uploading attachment to Google Drive…');
     const encoded = [];
@@ -4539,7 +4780,7 @@ async function handleAdditionalFilesOnIssue(issueId, fileList) {
       });
     }
     const res = await apiJson(
-      `/api/issues/${encodeURIComponent(issueId)}/attachments`,
+      `/api/issues/${encodeURIComponent(realId)}/attachments`,
       {
         method: 'POST',
         body: JSON.stringify({ files: encoded }),
@@ -4613,52 +4854,53 @@ function renderHeaderAndGate() {
     els.navInsightsTab.setAttribute('aria-selected', String(state.activePage === 'insights'));
   }
 
+  els.ssoGateSection?.classList.add('hidden');
+  els.authenticatedWorkspace.classList.remove('hidden');
+  els.manualSyncBtn.classList.remove('hidden');
+  els.syncStatusPill.classList.remove('hidden');
+
+  const sheetHref = state.spreadsheetUrl || DEFAULT_SHEET_URL;
+  if (sheetHref) {
+    els.openSheetBtn.href = sheetHref;
+    els.openSheetBtn.classList.remove('hidden');
+  }
+
   if (!state.signedIn) {
     els.headerSigninBtn.classList.remove('hidden');
     els.userChip.classList.add('hidden');
-    els.openSheetBtn.classList.add('hidden');
-    els.manualSyncBtn.classList.add('hidden');
-    els.syncStatusPill.classList.add('hidden');
-    els.ssoGateSection.classList.remove('hidden');
-    els.authenticatedWorkspace.classList.add('hidden');
-    return;
-  }
-
-  els.headerSigninBtn.classList.add('hidden');
-  els.userChip.classList.remove('hidden');
-  els.manualSyncBtn.classList.remove('hidden');
-  els.syncStatusPill.classList.remove('hidden');
-  els.ssoGateSection.classList.add('hidden');
-  els.authenticatedWorkspace.classList.remove('hidden');
-
-  const email = state.user?.email || state.user?.displayName || 'Google User';
-  els.userEmailLabel.textContent = email;
-  const initial = (state.user?.displayName || email || 'G').trim().charAt(0).toUpperCase();
-  els.userAvatarFallback.textContent = initial;
-
-  if (state.user?.photoUrl) {
-    els.userAvatarImg.src = state.user.photoUrl;
-    els.userAvatarImg.classList.remove('hidden');
-    els.userAvatarFallback.classList.add('hidden');
+    if (els.geminiPermBadge && els.grantGeminiPermBtn) {
+      els.geminiPermBadge.classList.add('hidden');
+      els.grantGeminiPermBtn.classList.remove('hidden');
+    }
+    if (els.insightsGrantPermBtn) {
+      els.insightsGrantPermBtn.classList.remove('hidden');
+    }
   } else {
-    els.userAvatarImg.classList.add('hidden');
-    els.userAvatarFallback.classList.remove('hidden');
-  }
+    els.headerSigninBtn.classList.add('hidden');
+    els.userChip.classList.remove('hidden');
 
-  if (state.spreadsheetUrl) {
-    els.openSheetBtn.href = state.spreadsheetUrl;
-    els.openSheetBtn.classList.remove('hidden');
-  } else {
-    els.openSheetBtn.classList.add('hidden');
-  }
+    const email = state.user?.email || state.user?.displayName || 'Google User';
+    els.userEmailLabel.textContent = email;
+    const initial = (state.user?.displayName || email || 'G').trim().charAt(0).toUpperCase();
+    els.userAvatarFallback.textContent = initial;
 
-  if (els.geminiPermBadge && els.grantGeminiPermBtn) {
-    els.geminiPermBadge.classList.toggle('hidden', !state.geminiGranted);
-    els.geminiPermBadge.textContent = `✓ Gemini Connected (${email})`;
-    els.grantGeminiPermBtn.classList.toggle('hidden', state.geminiGranted);
-  }
-  if (els.insightsGrantPermBtn) {
-    els.insightsGrantPermBtn.classList.toggle('hidden', state.geminiGranted);
+    if (state.user?.photoUrl) {
+      els.userAvatarImg.src = state.user.photoUrl;
+      els.userAvatarImg.classList.remove('hidden');
+      els.userAvatarFallback.classList.add('hidden');
+    } else {
+      els.userAvatarImg.classList.add('hidden');
+      els.userAvatarFallback.classList.remove('hidden');
+    }
+
+    if (els.geminiPermBadge && els.grantGeminiPermBtn) {
+      els.geminiPermBadge.classList.toggle('hidden', !state.geminiGranted);
+      els.geminiPermBadge.textContent = `✓ Gemini Connected (${email})`;
+      els.grantGeminiPermBtn.classList.toggle('hidden', state.geminiGranted);
+    }
+    if (els.insightsGrantPermBtn) {
+      els.insightsGrantPermBtn.classList.toggle('hidden', state.geminiGranted);
+    }
   }
 
   els.pageReport.classList.toggle('hidden', state.activePage !== 'report');
@@ -4791,6 +5033,7 @@ function renderIssueDetail(issue) {
     : '';
 
   const attachments = Array.isArray(issue.attachments) ? issue.attachments : [];
+  const hasGisToken = Boolean(readGisSession()?.accessToken);
   const attachmentsCardsHtml = attachments
     .map((att) => {
       const isGisDirect = resolvedApiBase === 'gis_direct';
@@ -4804,9 +5047,14 @@ function renderIssueDetail(issue) {
         att.driveFileId && driveBlobUrlCache.has(att.driveFileId)
           ? driveBlobUrlCache.get(att.driveFileId)
           : '';
+      const publicDriveThumb =
+        att.driveFileId && (isGisDirect || resolvedApiBase === 'standalone') && !hasGisToken
+          ? `https://drive.google.com/thumbnail?id=${encodeURIComponent(att.driveFileId)}&sz=w1000`
+          : '';
       const localPreviewUrl =
         att.dataUrl ||
         cachedBlobUrl ||
+        publicDriveThumb ||
         (att.driveFileId && !isGisDirect
           ? `${basePrefix}/api/attachments/${encodeURIComponent(att.driveFileId)}`
           : '');
@@ -5321,10 +5569,10 @@ async function handleRunGeminiInsights() {
 
 function renderAll() {
   renderHeaderAndGate();
-  if (state.signedIn && state.activePage === 'issues') {
+  if (state.activePage === 'issues') {
     renderIssuesPage();
   }
-  if (state.signedIn && state.activePage === 'insights') {
+  if (state.activePage === 'insights') {
     renderInsightsPage();
   }
 }
@@ -5534,7 +5782,6 @@ window.addEventListener('online', () => {
 
 setInterval(() => {
   if (
-    state.signedIn &&
     !state.syncing &&
     !state.editingDescIssueId &&
     document.visibilityState === 'visible'

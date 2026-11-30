@@ -47,6 +47,10 @@ class CdkSyncService extends ChangeNotifier {
       'CDK Website & Mobile App Issue Tracker';
   static const String sheetTabName = 'Issues';
   static const String driveScope = 'https://www.googleapis.com/auth/drive.file';
+  static const String publicReadDbFileId =
+      '1MKANv-OZw0GPFL_Xtr6ch3IV_t5bGuDd';
+  static const String publicReadSheetId =
+      '18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME';
 
   static const List<String> _sheetHeaders = <String>[
     'Issue ID',
@@ -81,8 +85,9 @@ class CdkSyncService extends ChangeNotifier {
   String _driveRootFolderId = '';
   String _driveAttFolderId = '';
   String _driveDbFileId = '';
-  String _spreadsheetUrl = '';
-  String _spreadsheetId = '';
+  String _spreadsheetUrl =
+      'https://docs.google.com/spreadsheets/d/18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME/edit';
+  String _spreadsheetId = '18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME';
   int _nextIssueNumber = 1001;
   String _lastUsedPlatform = '';
   Map<String, String> _deletedIssueIds = <String, String>{};
@@ -159,25 +164,23 @@ class CdkSyncService extends ChangeNotifier {
 
     if (kIsWeb) {
       registerBrowserResumeBridge(() {
-        syncOnAppOpen();
+        syncOnAppOpen(pushAfterMerge: _signedIn);
       });
-      await syncOnAppOpen();
+      await syncOnAppOpen(pushAfterMerge: false);
       _startForegroundPolling();
       return;
     }
 
     await _loadAndroidLocalStore();
     await _restoreOrRefreshNativeToken(invalidateToken: null);
-    if (_signedIn) {
-      await syncOnAppOpen();
-    }
+    await syncOnAppOpen(pushAfterMerge: _signedIn);
     _startForegroundPolling();
   }
 
   void _startForegroundPolling() {
     _foregroundPollTimer?.cancel();
     _foregroundPollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-      if (_signedIn && !_isSyncing && !_isBusy) {
+      if (!_isSyncing && !_isBusy) {
         syncOnAppOpen(pushAfterMerge: false);
       }
     });
@@ -461,17 +464,239 @@ class CdkSyncService extends ChangeNotifier {
     _userEmail = '';
     _userName = '';
     _userPhotoUrl = '';
-    _issues = <CdkIssue>[];
-    _latestInsightsReport = null;
+    // Keep _issues and _latestInsightsReport intact so past tickets stay visible when signed out!
     await _saveAndroidLocalStore();
     notifyListeners();
+  }
+
+  String _normalizeSheetTs(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return DateTime.now().toUtc().toIso8601String();
+    final m =
+        RegExp(r'^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s*UTC$', caseSensitive: false)
+            .firstMatch(s);
+    if (m != null) return '${m.group(1)}T${m.group(2)}Z';
+    return DateTime.tryParse(s)?.toUtc().toIso8601String() ?? s;
+  }
+
+  List<IssueNote> _parseSheetNotes(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty || s.toLowerCase() == 'no notes yet') return const <IssueNote>[];
+    final lines = s.split(RegExp(r'\r?\n+'));
+    final out = <IssueNote>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (line.isEmpty) continue;
+      final m = RegExp(r'^\[(.*?)\s+-\s+(.*?)\]\s*(.*)$').firstMatch(line);
+      if (m != null) {
+        final who = (m.group(2) ?? '').trim();
+        final txt = (m.group(3) ?? '').trim();
+        if (txt.isEmpty) continue;
+        out.add(
+          IssueNote(
+            id: 'sheet_note_${i}_${m.group(1)}',
+            text: txt,
+            authorEmail: who.contains('@') ? who : '',
+            authorName: who,
+            createdAt: _normalizeSheetTs(m.group(1) ?? ''),
+          ),
+        );
+      } else {
+        out.add(
+          IssueNote(
+            id: 'sheet_note_$i',
+            text: line,
+            authorEmail: '',
+            authorName: 'Team Member',
+            createdAt: '',
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  List<IssueAttachment> _parseSheetAttachments(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty || s.toLowerCase() == 'none') return const <IssueAttachment>[];
+    final lines = s.split(RegExp(r'\r?\n+'));
+    final out = <IssueAttachment>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (line.isEmpty) continue;
+      final m = RegExp(r'^(.*?)\s*\((https?:\/\/[^)]+)\)\s*$').firstMatch(line);
+      final name = (m != null ? (m.group(1) ?? '') : line).trim();
+      final link = m != null ? (m.group(2) ?? '').trim() : '';
+      final idMatch = RegExp(r'\/d\/([a-zA-Z0-9_-]{10,})').firstMatch(link);
+      final fid = idMatch != null ? (idMatch.group(1) ?? '') : '';
+      final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+      final isImg =
+          const <String>{'png', 'jpg', 'jpeg', 'gif', 'webp'}.contains(ext);
+      out.add(
+        IssueAttachment(
+          id: fid.isNotEmpty ? fid : 'sheet_att_$i',
+          name: name,
+          mimeType: isImg
+              ? 'image/${ext == 'jpg' ? 'jpeg' : ext}'
+              : 'application/octet-stream',
+          size: 0,
+          driveFileId: fid,
+          webViewLink: link,
+          uploadedAt: '',
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// Fetches live past tickets without requiring Google Sign-In so brand-new devices
+  /// and signed-out sessions immediately display the full shared issue history.
+  Future<bool> _syncPublicReadOnlyFeed() async {
+    // 1. On native Android/desktop, try direct read-only download of cdk_issue_monitor_db.json
+    if (!kIsWeb) {
+      try {
+        final targetDbId =
+            _driveDbFileId.isNotEmpty ? _driveDbFileId : publicReadDbFileId;
+        final res = await http
+            .get(
+              Uri.parse(
+                  'https://drive.google.com/uc?export=download&id=$targetDbId'),
+            )
+            .timeout(const Duration(seconds: 15));
+        if (res.statusCode == 200 && res.body.trimLeft().startsWith('{')) {
+          final parsed = jsonDecode(res.body) as Map<String, dynamic>;
+          if (parsed['issues'] is List) {
+            _mergeRemoteSnapshotIntoLocal(parsed);
+            _lastSyncedAt = DateTime.now();
+            _lastError = null;
+            await _saveAndroidLocalStore();
+            return true;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. Universal CORS-safe fallback via Google Visualization JSON endpoint on the Tracker Sheet
+    try {
+      final sheetId =
+          _spreadsheetId.isNotEmpty ? _spreadsheetId : publicReadSheetId;
+      final res = await http
+          .get(
+            Uri.parse(
+                'https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:json&sheet=${Uri.encodeComponent(sheetTabName)}'),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final raw = res.body;
+        final fb = raw.indexOf('{');
+        final lb = raw.lastIndexOf('}');
+        if (fb >= 0 && lb > fb) {
+          final gviz =
+              jsonDecode(raw.substring(fb, lb + 1)) as Map<String, dynamic>;
+          final rows = (gviz['table']?['rows'] as List?) ?? const [];
+          final sheetIssues = <CdkIssue>[];
+          for (final r in rows) {
+            if (r is! Map) continue;
+            final cells = (r['c'] as List?) ?? const [];
+            String cellAt(int idx) {
+              if (idx >= cells.length || cells[idx] is! Map) return '';
+              final cell = cells[idx] as Map;
+              final val = cell['f'] ?? cell['v'];
+              return val == null ? '' : val.toString().trim();
+            }
+
+            final code = cellAt(0).toUpperCase();
+            if (!RegExp(r'^CDK-\d+$').hasMatch(code)) continue;
+            final num = int.tryParse(code.replaceFirst('CDK-', '')) ?? 1001;
+            final plat =
+                cellAt(1) == 'Mobile App' ? 'Mobile App' : 'Website';
+            final stRaw = cellAt(2);
+            const validSt = <String>{
+              'Open',
+              'In Progress',
+              'Unresolved',
+              'Resolved',
+            };
+            final st = validSt.contains(stRaw) ? stRaw : 'Open';
+            final reporter = cellAt(8);
+            final createdAt = _normalizeSheetTs(cellAt(9));
+            final updatedAt = _normalizeSheetTs(cellAt(10));
+            sheetIssues.add(
+              CdkIssue(
+                id: 'readonly_sheet_$code',
+                issueCode: code,
+                issueNumber: num,
+                platform: plat,
+                description: cellAt(3),
+                evidenceLink: cellAt(6),
+                status: st,
+                attachments: _parseSheetAttachments(cellAt(7)),
+                notes: _parseSheetNotes(cellAt(4)),
+                createdByEmail: reporter,
+                createdByName: reporter,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                statusUpdatedAt: updatedAt,
+              ),
+            );
+          }
+
+          if (sheetIssues.isNotEmpty) {
+            final existingByCode = <String, CdkIssue>{
+              for (final ex in _issues) ex.issueCode.toUpperCase(): ex,
+            };
+            final combined = <CdkIssue>[];
+            final seen = <String>{};
+            for (final si in sheetIssues) {
+              seen.add(si.issueCode);
+              final ex = existingByCode[si.issueCode];
+              if (ex != null && !ex.id.startsWith('readonly_sheet_')) {
+                final newer = si.updatedAt.compareTo(ex.updatedAt) > 0;
+                combined.add(
+                  ex.copyWith(
+                    platform: newer ? si.platform : ex.platform,
+                    status: newer ? si.status : ex.status,
+                    description: newer ? si.description : ex.description,
+                    notes: si.notes.length >= ex.notes.length
+                        ? si.notes
+                        : ex.notes,
+                    attachments: ex.attachments.isNotEmpty
+                        ? ex.attachments
+                        : si.attachments,
+                    updatedAt: newer ? si.updatedAt : ex.updatedAt,
+                  ),
+                );
+              } else {
+                combined.add(si);
+              }
+            }
+            for (final ex in _issues) {
+              if (!seen.contains(ex.issueCode.toUpperCase()) &&
+                  !ex.id.startsWith('readonly_sheet_')) {
+                combined.add(ex);
+              }
+            }
+            combined.sort((a, b) => b.issueNumber.compareTo(a.issueNumber));
+            _issues = combined;
+            _spreadsheetId = sheetId;
+            _spreadsheetUrl =
+                'https://docs.google.com/spreadsheets/d/$sheetId/edit';
+            _lastSyncedAt = DateTime.now();
+            _lastError = null;
+            await _saveAndroidLocalStore();
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return _issues.isNotEmpty;
   }
 
   /// Automatically pulls, merges conflict-free, and pushes `cdk_issue_monitor_db.json`
   /// + updates `CDK Website & Mobile App Issue Tracker` Google Sheet across all devices!
   Future<bool> syncOnAppOpen({bool pushAfterMerge = true}) async {
     if (_activeSyncFuture != null) {
-      if (pushAfterMerge) _pendingFollowUpSync = true;
+      if (pushAfterMerge && _signedIn) _pendingFollowUpSync = true;
       return _activeSyncFuture!;
     }
 
@@ -493,9 +718,20 @@ class CdkSyncService extends ChangeNotifier {
           );
         } else if (apiBaseUrl.isNotEmpty) {
           ok = await _syncViaBackendServer();
+        } else {
+          ok = await _syncPublicReadOnlyFeed();
         }
       } else if (kIsWeb || apiBaseUrl.isNotEmpty) {
-        ok = await _syncViaBackendServer();
+        try {
+          ok = await _syncViaBackendServer();
+        } catch (_) {
+          ok = false;
+        }
+        if (!ok || _issues.isEmpty) {
+          ok = await _syncPublicReadOnlyFeed();
+        }
+      } else {
+        ok = await _syncPublicReadOnlyFeed();
       }
       completer.complete(ok);
       return ok;
@@ -507,7 +743,7 @@ class CdkSyncService extends ChangeNotifier {
       _isSyncing = false;
       _activeSyncFuture = null;
       notifyListeners();
-      if (_pendingFollowUpSync) {
+      if (_pendingFollowUpSync && _signedIn) {
         _pendingFollowUpSync = false;
         syncOnAppOpen(pushAfterMerge: true);
       }
@@ -977,8 +1213,10 @@ class CdkSyncService extends ChangeNotifier {
   }
 
   Map<String, dynamic> _exportLocalSnapshot() {
+    final realIssues =
+        _issues.where((i) => !i.id.startsWith('readonly_sheet_')).toList();
     final maxNum =
-        _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber));
+        realIssues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber));
     _nextIssueNumber = max(_nextIssueNumber, maxNum + 1);
     return <String, dynamic>{
       'schemaVersion': 1,
@@ -990,7 +1228,7 @@ class CdkSyncService extends ChangeNotifier {
       'spreadsheetUrl': _spreadsheetUrl,
       'nextIssueNumber': _nextIssueNumber,
       'deletedIssueIds': _deletedIssueIds,
-      'issues': _issues.map((i) => i.toJson()).toList(),
+      'issues': realIssues.map((i) => i.toJson()).toList(),
       if (_latestInsightsReport != null)
         'latestInsights': _latestInsightsReport!.toJson(),
     };
@@ -1024,11 +1262,20 @@ class CdkSyncService extends ChangeNotifier {
       }
     }
 
-    final byId = <String, CdkIssue>{
-      for (final loc in _issues) loc.id: loc,
+    final remoteList = (remote['issues'] as List?) ?? const [];
+    final remoteCodes = <String>{
+      for (final raw in remoteList)
+        if (raw is Map && (raw['issueCode'] ?? '').toString().isNotEmpty)
+          (raw['issueCode'] ?? '').toString().toUpperCase(),
     };
 
-    final remoteList = (remote['issues'] as List?) ?? const [];
+    final byId = <String, CdkIssue>{
+      for (final loc in _issues)
+        if (!(loc.id.startsWith('readonly_sheet_') &&
+            remoteCodes.contains(loc.issueCode.toUpperCase())))
+          loc.id: loc,
+    };
+
     for (final raw in remoteList) {
       if (raw is! Map) continue;
       final ri = CdkIssue.fromJson(Map<String, dynamic>.from(raw));
@@ -1038,9 +1285,10 @@ class CdkSyncService extends ChangeNotifier {
       if (loc == null) {
         byId[ri.id] = ri;
       } else {
-        // Union notes by id
+        // Union notes by id (dropping synthetic sheet_note_ placeholders)
         final notesMap = <String, IssueNote>{
-          for (final n in loc.notes) n.id: n,
+          for (final n in loc.notes)
+            if (!n.id.startsWith('sheet_note_')) n.id: n,
           for (final n in ri.notes) n.id: n,
         };
         final mergedNotes = notesMap.values.toList()
@@ -1101,6 +1349,29 @@ class CdkSyncService extends ChangeNotifier {
     _nextIssueNumber = max(max(_nextIssueNumber, remNext), maxInList + 1);
   }
 
+  Future<String> _ensureSignedInForMutation([String issueId = '']) async {
+    String prevCode = '';
+    if (issueId.isNotEmpty) {
+      final found = _issues.where((i) => i.id == issueId).toList();
+      if (found.isNotEmpty) prevCode = found.first.issueCode;
+    }
+    if (!_signedIn) {
+      final ok = await signInWithGoogle();
+      if (!ok || !_signedIn) {
+        throw Exception('Sign in with Google to add or edit issues.');
+      }
+    }
+    if (issueId.isEmpty) return '';
+    if (_issues.any((i) => i.id == issueId)) return issueId;
+    if (prevCode.isNotEmpty) {
+      final mapped = _issues
+          .where((i) => i.issueCode.toUpperCase() == prevCode.toUpperCase())
+          .toList();
+      if (mapped.isNotEmpty) return mapped.first.id;
+    }
+    return issueId;
+  }
+
   // ===========================================================================
   // Mutations (Create Issue, Update Platform, Update Status, Add Note)
   // ===========================================================================
@@ -1132,6 +1403,7 @@ class CdkSyncService extends ChangeNotifier {
     required String evidenceLink,
     required List<StagedUploadFile> files,
   }) async {
+    await _ensureSignedInForMutation();
     if (!kIsWeb && _accessToken.isNotEmpty) {
       _isSyncing = true;
       notifyListeners();
@@ -1214,7 +1486,8 @@ class CdkSyncService extends ChangeNotifier {
   }
 
   Future<void> updateIssuePlatform(String issueId, String newPlatform) async {
-    final idx = _issues.indexWhere((i) => i.id == issueId);
+    final realId = await _ensureSignedInForMutation(issueId);
+    final idx = _issues.indexWhere((i) => i.id == realId);
     if (idx < 0 || _issues[idx].platform == newPlatform) return;
     final nowIso = DateTime.now().toUtc().toIso8601String();
     _issues[idx] = _issues[idx].copyWith(
@@ -1232,7 +1505,7 @@ class CdkSyncService extends ChangeNotifier {
     final res = await http
         .patch(
           Uri.parse(
-              '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/platform'),
+              '$apiBaseUrl/api/issues/${Uri.encodeComponent(realId)}/platform'),
           headers: _jsonHeaders(),
           body: jsonEncode({'platform': newPlatform}),
         )
@@ -1251,7 +1524,8 @@ class CdkSyncService extends ChangeNotifier {
     if (clean.isEmpty) {
       throw Exception('Issue description cannot be empty.');
     }
-    final idx = _issues.indexWhere((i) => i.id == issueId);
+    final realId = await _ensureSignedInForMutation(issueId);
+    final idx = _issues.indexWhere((i) => i.id == realId);
     if (idx < 0 || _issues[idx].description == clean) return;
     final nowIso = DateTime.now().toUtc().toIso8601String();
     _issues[idx] = _issues[idx].copyWith(
@@ -1269,7 +1543,7 @@ class CdkSyncService extends ChangeNotifier {
     final res = await http
         .patch(
           Uri.parse(
-              '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/description'),
+              '$apiBaseUrl/api/issues/${Uri.encodeComponent(realId)}/description'),
           headers: _jsonHeaders(),
           body: jsonEncode({'description': clean}),
         )
@@ -1284,7 +1558,8 @@ class CdkSyncService extends ChangeNotifier {
   }
 
   Future<void> updateIssueStatus(String issueId, String newStatus) async {
-    final idx = _issues.indexWhere((i) => i.id == issueId);
+    final realId = await _ensureSignedInForMutation(issueId);
+    final idx = _issues.indexWhere((i) => i.id == realId);
     if (idx < 0) return;
     final nowIso = DateTime.now().toUtc().toIso8601String();
     _issues[idx] = _issues[idx].copyWith(
@@ -1303,7 +1578,7 @@ class CdkSyncService extends ChangeNotifier {
     final res = await http
         .patch(
           Uri.parse(
-              '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/status'),
+              '$apiBaseUrl/api/issues/${Uri.encodeComponent(realId)}/status'),
           headers: _jsonHeaders(),
           body: jsonEncode({'status': newStatus}),
         )
@@ -1317,8 +1592,9 @@ class CdkSyncService extends ChangeNotifier {
   Future<void> addNoteToIssue(String issueId, String text) async {
     final clean = text.trim();
     if (clean.isEmpty) return;
+    final realId = await _ensureSignedInForMutation(issueId);
 
-    final idx = _issues.indexWhere((i) => i.id == issueId);
+    final idx = _issues.indexWhere((i) => i.id == realId);
     if (idx >= 0) {
       final nowIso = DateTime.now().toUtc().toIso8601String();
       final optimistic = IssueNote(
@@ -1344,7 +1620,7 @@ class CdkSyncService extends ChangeNotifier {
     final res = await http
         .post(
           Uri.parse(
-              '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/notes'),
+              '$apiBaseUrl/api/issues/${Uri.encodeComponent(realId)}/notes'),
           headers: _jsonHeaders(),
           body: jsonEncode({
             'text': clean,
@@ -1366,6 +1642,10 @@ class CdkSyncService extends ChangeNotifier {
   /// Requests OAuth permission (`generative-language.retriever` + `cloud-platform`)
   /// using the exact Gmail account the user used to log in.
   Future<bool> requestGeminiPermission({String? invalidateToken}) async {
+    if (!_signedIn) {
+      final ok = await signInWithGoogle();
+      if (!ok || !_signedIn) return false;
+    }
     _geminiPromptShownThisSession = true;
     notifyListeners();
 
@@ -1821,6 +2101,7 @@ Rules:
     List<StagedUploadFile> sharedFiles = const <StagedUploadFile>[],
   }) async {
     if (drafts.isEmpty) return const <CdkIssue>[];
+    await _ensureSignedInForMutation();
 
     if (!kIsWeb && _accessToken.isNotEmpty) {
       _isSyncing = true;
