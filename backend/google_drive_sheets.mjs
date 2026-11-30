@@ -215,7 +215,7 @@ async function verifyDriveItemAliveCli(fileId) {
   }
 }
 
-async function searchDriveExactCli({ name, mimeType = '', parentId = '' }) {
+async function searchDriveAllExactCli({ name, mimeType = '', parentId = '' }) {
   const args = ['readonly', 'search', '--name-contains', name, '--json'];
   if (parentId) {
     args.push('--parent-id', parentId);
@@ -223,20 +223,45 @@ async function searchDriveExactCli({ name, mimeType = '', parentId = '' }) {
   const { stdout } = await execFileAsync('gdrive', args, { timeout: 15000 });
   const parsed = parseJsonSafe(stdout, []);
   const list = Array.isArray(parsed) ? parsed : parsed?.files || [];
-  return (
-    list.find((f) => {
+  return list
+    .filter((f) => {
       if (!f || f.trashed || f.name !== name) return false;
       if (mimeType && f.mimeType && f.mimeType !== mimeType) return false;
       return true;
-    }) || null
-  );
+    })
+    .sort((a, b) =>
+      String(b.modifiedTime || '').localeCompare(String(a.modifiedTime || ''))
+    );
+}
+
+async function searchDriveExactCli({ name, mimeType = '', parentId = '' }) {
+  const matches = await searchDriveAllExactCli({ name, mimeType, parentId });
+  return matches[0] || null;
 }
 
 async function ensureFoldersCli() {
-  let rootFolderId = getSetting('drive_folder_id', '');
+  // Always check if an active cdk_issue_monitor_db.json already exists (e.g. from Android app)
+  let preferredRootId = '';
+  const dbMatches = await searchDriveAllExactCli({ name: DRIVE_DB_FILENAME });
+  if (dbMatches.length > 0) {
+    setSetting('drive_db_file_id', dbMatches[0].id);
+    const dbInfo = await verifyDriveItemAliveCli(dbMatches[0].id);
+    if (Array.isArray(dbInfo?.parents) && dbInfo.parents[0]) {
+      preferredRootId = String(dbInfo.parents[0]);
+    }
+  }
+
+  let rootFolderId = preferredRootId || getSetting('drive_folder_id', '');
   if (rootFolderId) {
     const ok = await verifyDriveItemAliveCli(rootFolderId);
     if (!ok) rootFolderId = '';
+  }
+  if (preferredRootId && rootFolderId === preferredRootId) {
+    const prevRoot = getSetting('drive_folder_id', '');
+    if (prevRoot && prevRoot !== preferredRootId) {
+      setSetting('attachments_folder_id', '');
+    }
+    setSetting('drive_folder_id', preferredRootId);
   }
   if (!rootFolderId) {
     const found = await searchDriveExactCli({
@@ -299,11 +324,11 @@ async function ensureFoldersCli() {
 }
 
 async function findDbFileCli(rootFolderId) {
-  let dbFileId = getSetting('drive_db_file_id', '');
-  if (dbFileId) {
-    const ok = await verifyDriveItemAliveCli(dbFileId);
-    if (ok) return dbFileId;
-    dbFileId = '';
+  // Always discover the newest non-trashed cdk_issue_monitor_db.json across Drive so Android & Web stay unified
+  const allMatches = await searchDriveAllExactCli({ name: DRIVE_DB_FILENAME });
+  if (allMatches.length > 0) {
+    setSetting('drive_db_file_id', allMatches[0].id);
+    return allMatches[0].id;
   }
   if (rootFolderId) {
     const inFolder = await searchDriveExactCli({
@@ -315,32 +340,40 @@ async function findDbFileCli(rootFolderId) {
       return inFolder.id;
     }
   }
-  const anywhere = await searchDriveExactCli({ name: DRIVE_DB_FILENAME });
-  if (anywhere?.id) {
-    setSetting('drive_db_file_id', anywhere.id);
-    return anywhere.id;
-  }
   return '';
 }
 
 async function pullDbJsonCli(rootFolderId) {
-  const fileId = await findDbFileCli(rootFolderId);
-  if (!fileId) return null;
-  const tmpFile = path.join(
-    os.tmpdir(),
-    `cdk_db_pull_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.json`
-  );
-  try {
-    await execFileAsync('gdrive', ['readonly', 'download', fileId, '--out', tmpFile], {
-      timeout: 20000,
-    });
-    const raw = fs.readFileSync(tmpFile, 'utf8');
-    return parseJsonSafe(raw, null);
-  } finally {
+  const allMatches = await searchDriveAllExactCli({ name: DRIVE_DB_FILENAME });
+  const ids = allMatches.length
+    ? allMatches.map((m) => m.id)
+    : [await findDbFileCli(rootFolderId)].filter(Boolean);
+  if (!ids.length) return null;
+
+  let primaryParsed = null;
+  // Pull oldest-to-newest so newest wins timestamp comparisons while unioning all issues/notes
+  for (const fileId of [...ids].reverse()) {
+    const tmpFile = path.join(
+      os.tmpdir(),
+      `cdk_db_pull_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.json`
+    );
     try {
-      fs.unlinkSync(tmpFile);
-    } catch {}
+      await execFileAsync('gdrive', ['readonly', 'download', fileId, '--out', tmpFile], {
+        timeout: 20000,
+      });
+      const raw = fs.readFileSync(tmpFile, 'utf8');
+      const parsed = parseJsonSafe(raw, null);
+      if (parsed && typeof parsed === 'object') {
+        mergeRemoteSnapshotIntoLocal(parsed);
+        primaryParsed = parsed;
+      }
+    } finally {
+      try {
+        fs.unlinkSync(tmpFile);
+      } catch {}
+    }
   }
+  return primaryParsed;
 }
 
 async function pushDbJsonCli(rootFolderId, snapshot) {
@@ -598,13 +631,13 @@ async function fetchGoogleUserInfoBearer(token) {
   };
 }
 
-async function findDriveFileBearer(token, { name, mimeType = '', parentId = '' }) {
+async function findDriveFilesBearer(token, { name, mimeType = '', parentId = '' }) {
   const parts = [`name = '${name.replace(/'/g, "\\'")}'`, 'trashed = false'];
   if (mimeType) parts.push(`mimeType = '${mimeType}'`);
   if (parentId) parts.push(`'${parentId}' in parents`);
   const q = encodeURIComponent(parts.join(' and '));
   const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&spaces=drive&fields=files(id,name,mimeType,webViewLink)&pageSize=5`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime%20desc&spaces=drive&fields=files(id,name,mimeType,parents,modifiedTime,webViewLink)&pageSize=10`,
     {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(15000),
@@ -612,7 +645,12 @@ async function findDriveFileBearer(token, { name, mimeType = '', parentId = '' }
   );
   if (!res.ok) throw new Error(`Google Drive search failed (${res.status})`);
   const data = await res.json();
-  return data?.files?.[0] || null;
+  return Array.isArray(data?.files) ? data.files : [];
+}
+
+async function findDriveFileBearer(token, opts) {
+  const files = await findDriveFilesBearer(token, opts);
+  return files[0] || null;
 }
 
 async function createDriveFolderBearer(token, name, parentId = '') {
@@ -638,41 +676,54 @@ async function createDriveFolderBearer(token, name, parentId = '') {
 }
 
 async function ensureFoldersBearer(token) {
-  let root = await findDriveFileBearer(token, {
-    name: DRIVE_ROOT_FOLDER_NAME,
-    mimeType: 'application/vnd.google-apps.folder',
-  });
-  if (!root) {
-    root = await createDriveFolderBearer(token, DRIVE_ROOT_FOLDER_NAME);
+  const dbFiles = await findDriveFilesBearer(token, { name: DRIVE_DB_FILENAME });
+  let rootId = dbFiles[0]?.parents?.[0] || '';
+  if (!rootId) {
+    let root = await findDriveFileBearer(token, {
+      name: DRIVE_ROOT_FOLDER_NAME,
+      mimeType: 'application/vnd.google-apps.folder',
+    });
+    if (!root) {
+      root = await createDriveFolderBearer(token, DRIVE_ROOT_FOLDER_NAME);
+    }
+    rootId = root.id;
   }
   let att = await findDriveFileBearer(token, {
     name: DRIVE_ATTACHMENTS_FOLDER_NAME,
     mimeType: 'application/vnd.google-apps.folder',
-    parentId: root.id,
+    parentId: rootId,
   });
   if (!att) {
-    att = await createDriveFolderBearer(token, DRIVE_ATTACHMENTS_FOLDER_NAME, root.id);
+    att = await createDriveFolderBearer(token, DRIVE_ATTACHMENTS_FOLDER_NAME, rootId);
   }
-  return { rootFolderId: root.id, attFolderId: att.id };
+  return { rootFolderId: rootId, attFolderId: att.id };
 }
 
 async function pullDbJsonBearer(token, rootFolderId) {
+  const dbFiles = await findDriveFilesBearer(token, { name: DRIVE_DB_FILENAME });
   const existing =
+    dbFiles[0] ||
     (await findDriveFileBearer(token, {
       name: DRIVE_DB_FILENAME,
       parentId: rootFolderId,
-    })) || (await findDriveFileBearer(token, { name: DRIVE_DB_FILENAME }));
+    }));
   if (!existing?.id) return { fileId: '', data: null };
-  const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(existing.id)}?alt=media`,
-    {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(20000),
+  for (const f of [...(dbFiles.length ? dbFiles : [existing])].reverse()) {
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}?alt=media`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(20000),
+      }
+    );
+    if (res.ok) {
+      const parsed = await res.json().catch(() => null);
+      if (parsed && typeof parsed === 'object') {
+        mergeRemoteSnapshotIntoLocal(parsed);
+      }
     }
-  );
-  if (!res.ok) return { fileId: existing.id, data: null };
-  const data = await res.json();
-  return { fileId: existing.id, data };
+  }
+  return { fileId: existing.id, data: null };
 }
 
 async function pushDbJsonBearer(token, rootFolderId, existingFileId, snapshot) {

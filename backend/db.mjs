@@ -313,6 +313,21 @@ function mergeAttachmentArrays(localAtts = [], remoteAtts = []) {
   return Array.from(byKey.values());
 }
 
+export function getLatestInsightsLocal() {
+  const raw = getSetting('latest_insights_json', '');
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function setLatestInsightsLocal(report) {
+  if (!report || typeof report !== 'object') return;
+  setSetting('latest_insights_json', JSON.stringify(report));
+}
+
 export function exportDatabaseSnapshot(updatedBy = '') {
   const issues = listAllIssues();
   const deletedRows = db.prepare('SELECT id, deleted_at FROM deleted_issues').all();
@@ -326,6 +341,7 @@ export function exportDatabaseSnapshot(updatedBy = '') {
     1000
   );
   const storedNext = Number(getSetting('next_issue_number', '1001')) || 1001;
+  const latestInsights = getLatestInsightsLocal();
 
   return {
     schemaVersion: 1,
@@ -338,6 +354,7 @@ export function exportDatabaseSnapshot(updatedBy = '') {
     nextIssueNumber: Math.max(storedNext, maxIssueNum + 1),
     deletedIssueIds,
     issues,
+    ...(latestInsights ? { latestInsights } : {}),
   };
 }
 
@@ -353,10 +370,10 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
   let changed = false;
   db.exec('BEGIN IMMEDIATE');
   try {
-    if (remote.driveFolderId && !getSetting('drive_folder_id')) {
+    if (remote.driveFolderId) {
       setSetting('drive_folder_id', remote.driveFolderId);
     }
-    if (remote.attachmentsFolderId && !getSetting('attachments_folder_id')) {
+    if (remote.attachmentsFolderId) {
       setSetting('attachments_folder_id', remote.attachmentsFolderId);
     }
     if (remote.spreadsheetId) {
@@ -364,6 +381,15 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
     }
     if (remote.spreadsheetUrl) {
       setSetting('spreadsheet_url', remote.spreadsheetUrl);
+    }
+    if (remote.latestInsights && typeof remote.latestInsights === 'object') {
+      const cur = getLatestInsightsLocal();
+      if (
+        !cur ||
+        String(remote.latestInsights.generatedAt || '') >= String(cur.generatedAt || '')
+      ) {
+        setLatestInsightsLocal(remote.latestInsights);
+      }
     }
 
     const remoteDeleted =

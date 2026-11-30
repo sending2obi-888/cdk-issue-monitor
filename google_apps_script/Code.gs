@@ -40,24 +40,51 @@ function getCurrentUserEmail_() {
   }
 }
 
+function findNewestDbFileGlobal_() {
+  const iter = DriveApp.getFilesByName(DRIVE_DB_FILENAME);
+  let best = null;
+  let bestMs = -1;
+  while (iter.hasNext()) {
+    const f = iter.next();
+    if (f.isTrashed()) continue;
+    const ms = f.getLastUpdated() ? f.getLastUpdated().getTime() : 0;
+    if (ms > bestMs) {
+      best = f;
+      bestMs = ms;
+    }
+  }
+  return best;
+}
+
 function ensureDriveFolders_() {
-  const rootIter = DriveApp.getFoldersByName(DRIVE_ROOT_FOLDER_NAME);
-  const rootFolder = rootIter.hasNext()
-    ? rootIter.next()
-    : DriveApp.createFolder(DRIVE_ROOT_FOLDER_NAME);
+  const activeDb = findNewestDbFileGlobal_();
+  let rootFolder = null;
+  if (activeDb) {
+    const parents = activeDb.getParents();
+    if (parents.hasNext()) {
+      rootFolder = parents.next();
+    }
+  }
+  if (!rootFolder) {
+    const rootIter = DriveApp.getFoldersByName(DRIVE_ROOT_FOLDER_NAME);
+    rootFolder = rootIter.hasNext()
+      ? rootIter.next()
+      : DriveApp.createFolder(DRIVE_ROOT_FOLDER_NAME);
+  }
 
   const attIter = rootFolder.getFoldersByName(DRIVE_ATTACHMENTS_FOLDER_NAME);
   const attFolder = attIter.hasNext()
     ? attIter.next()
     : rootFolder.createFolder(DRIVE_ATTACHMENTS_FOLDER_NAME);
 
-  return { rootFolder, attFolder };
+  return { rootFolder, attFolder, activeDb };
 }
 
 function readOrInitDb_(rootFolder, attFolder) {
+  const globalDb = findNewestDbFileGlobal_();
   const files = rootFolder.getFilesByName(DRIVE_DB_FILENAME);
-  if (files.hasNext()) {
-    const file = files.next();
+  const file = globalDb || (files.hasNext() ? files.next() : null);
+  if (file) {
     try {
       const parsed = JSON.parse(file.getBlob().getDataAsString('UTF-8'));
       if (parsed && Array.isArray(parsed.issues)) {

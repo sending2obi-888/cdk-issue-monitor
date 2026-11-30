@@ -8,7 +8,9 @@ import {
   createIssueLocal,
   deleteIssueLocal,
   getIssueById,
+  getLatestInsightsLocal,
   listAllIssues,
+  setLatestInsightsLocal,
   updateIssueDescriptionLocal,
   updateIssuePlatformLocal,
   updateIssueStatusLocal,
@@ -216,6 +218,7 @@ const server = http.createServer(async (req, res) => {
         app: 'cdk-issue-monitor',
         ...status,
         issues: status.signedIn ? listAllIssues() : [],
+        latestInsights: status.signedIn ? getLatestInsightsLocal() : null,
       });
       return;
     }
@@ -234,6 +237,7 @@ const server = http.createServer(async (req, res) => {
         ...loginRes,
         ...status,
         issues: listAllIssues(),
+        latestInsights: getLatestInsightsLocal(),
       });
       return;
     }
@@ -265,6 +269,7 @@ const server = http.createServer(async (req, res) => {
         ...syncRes,
         ...status,
         issues: listAllIssues(),
+        latestInsights: getLatestInsightsLocal(),
       });
       return;
     }
@@ -733,6 +738,10 @@ Analyze the reported CDK CRM issues and return:
       }
       const geminiBearer = String(body.geminiAccessToken || bearer || '').trim();
       const report = await generateGeminiInsightsWithBearer(scoped, platformScope, geminiBearer);
+      setLatestInsightsLocal(report);
+      if (isSessionSignedIn() || bearer) {
+        await syncAllWithGoogleDrive({ bearerToken: bearer }).catch(() => {});
+      }
       sendJson(res, 200, { ok: true, report, latestInsights: report });
       return;
     }
@@ -962,4 +971,14 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(
     `[CDK Issue Monitor] Server running at http://localhost:${PORT} (Google Drive + Sheets Sync Ready)`
   );
+  if (isSessionSignedIn()) {
+    syncAllWithGoogleDrive().catch((err) => {
+      console.warn('[Initial Drive Sync]', err?.message || err);
+    });
+  }
+  setInterval(() => {
+    if (isSessionSignedIn()) {
+      syncAllWithGoogleDrive().catch(() => {});
+    }
+  }, 20000);
 });
