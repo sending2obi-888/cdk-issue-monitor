@@ -48,6 +48,14 @@
           Search &amp; View Issues
           <span id="nav-issues-count" class="nav-count-badge">0</span>
         </button>
+        <button
+          type="button"
+          id="nav-insights-tab"
+          class="nav-tab"
+          aria-selected="false"
+        >
+          ✨ Gemini Insights
+        </button>
       </nav>
 
       <div class="header-actions">
@@ -385,6 +393,57 @@
             <div id="issue-detail-content"></div>
           </aside>
         </div>
+      </section>
+
+      <!-- PAGE 3: GOOGLE GEMINI CRM DIAGNOSTICS, CAUSAL LINKS & UI METHODOLOGY -->
+      <section id="page-gemini-insights" class="hidden" aria-labelledby="insights-page-heading">
+        <div class="insights-header-bar">
+          <div class="page-heading" style="margin-bottom: 0;">
+            <h1 id="insights-page-heading">✨ Gemini CRM Diagnostics &amp; UI Lab</h1>
+            <p>
+              Multi-location CRM root-cause synthesis, fastest high-impact coding changes, and core UI methodology for Preston Automotive Group dealerships.
+            </p>
+          </div>
+          <span class="preston-context-pill">
+            🏢 Preston Automotive Group • Multi-Rooftop CRM
+          </span>
+        </div>
+
+        <div class="insights-controls-card">
+          <div class="insights-controls-row">
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <select id="insights-platform-scope" class="select-input" style="width: auto; min-width: 185px;" aria-label="Insights Platform Scope">
+                <option value="All Platforms">All CDK Platforms</option>
+                <option value="Website">CDK Website Only</option>
+                <option value="Mobile App">CDK Mobile App Only</option>
+              </select>
+
+              <label class="insights-checkbox-label">
+                <input type="checkbox" id="insights-include-resolved" />
+                <span>Include Resolved Issues</span>
+              </label>
+
+              <span id="insights-scope-count" class="field-hint" style="margin: 0; font-weight: 600;">0 issues in scope</span>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <button type="button" id="insights-grant-perm-btn" class="secondary-btn compact-btn">
+                🔓 Grant Gemini Permission
+              </button>
+              <button type="button" id="insights-copy-brief-btn" class="secondary-btn hidden">
+                📋 Copy Brief
+              </button>
+              <button type="button" id="run-gemini-insights-btn" class="primary-btn">
+                <span>Analyze Issues with Gemini</span>
+              </button>
+            </div>
+          </div>
+          <div id="insights-auth-caption" class="field-hint" style="margin-top: 8px;">
+            Uses Google Gemini OAuth tokens from your signed-in Gmail account (zero API keys) and syncs generated reports across devices via Google Drive.
+          </div>
+        </div>
+
+        <div id="insights-report-container"></div>
       </section>
     </div>
   </main>

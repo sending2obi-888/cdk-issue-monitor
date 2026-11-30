@@ -1392,6 +1392,139 @@ body {
   font-size: 1.05rem;
 }
 
+/* ============================================================================
+   Page 3: Gemini CRM Diagnostics, Causal Links & UI Methodology
+   ============================================================================ */
+.insights-header-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.preston-context-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--brand-navy);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.insights-controls-card {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  margin-bottom: 20px;
+  box-shadow: var(--shadow-xs);
+}
+
+.insights-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.insights-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--ink-body);
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  cursor: pointer;
+}
+
+.insights-section-card {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 22px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-xs);
+}
+
+.insights-section-head {
+  margin-bottom: 14px;
+}
+
+.insights-section-head h2 {
+  margin: 0 0 3px;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--ink-strong);
+}
+
+.insights-section-head p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.insights-item-card {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 15px 16px;
+  margin-bottom: 12px;
+}
+
+.insights-item-card:last-child {
+  margin-bottom: 0;
+}
+
+.insights-code-box {
+  margin-top: 10px;
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border-left: 3px solid var(--status-resolved-dot);
+  font-size: 0.86rem;
+  color: var(--ink-strong);
+}
+
+.priority-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 6px;
+  background: hsl(152, 70%, 30%);
+  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.ticket-jump-chip {
+  appearance: none;
+  border: 1px solid var(--border-medium);
+  background: var(--surface);
+  color: var(--brand-primary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ticket-jump-chip:hover {
+  background: var(--brand-primary-soft);
+  border-color: var(--brand-primary);
+}
+
 /* Image Lightbox Modal */
 .lightbox-backdrop {
   position: fixed;

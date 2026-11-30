@@ -481,3 +481,129 @@ function gasCreateBatchIssues(payload) {
   };
 }
 
+function gasGenerateGeminiInsights(payload) {
+  var folders = ensureDriveFolders_();
+  var state = readOrInitDb_(folders.rootFolder, folders.attFolder);
+  var platformScope = (payload && payload.platformScope) || 'All Platforms';
+  var includeResolved = Boolean(payload && payload.includeResolved);
+
+  var scoped = (state.db.issues || []).filter(function (iss) {
+    if (!includeResolved && iss.status === 'Resolved') return false;
+    if (platformScope === 'Website' && iss.platform !== 'Website') return false;
+    if (platformScope === 'Mobile App' && iss.platform !== 'Mobile App') return false;
+    return true;
+  });
+
+  if (!scoped.length) {
+    throw new Error('No matching CDK issues found for ' + platformScope + '.');
+  }
+
+  var oauthToken = ScriptApp.getOAuthToken();
+  var systemPrompt =
+    'You are a Principal Automotive CRM Systems Architect, Staff Full-Stack Debugger, and Enterprise UX Director.\n' +
+    'CRITICAL CONTEXT: CDK is an automotive CRM application used across MULTIPLE dealership locations (rooftops) in the Preston Automotive Group of Dealerships.\n' +
+    'Summarize the reported CDK issues, uncover causal links across Website & Mobile App, hypothesize the coding changes that will most quickly solve the CDK app issues, and suggest core application UI methodology for a more functional multi-location CDK CRM app.';
+
+  var serialized = scoped
+    .map(function (iss) {
+      var notes = (iss.notes || [])
+        .map(function (n) { return (n.authorEmail || 'User') + ': ' + n.text; })
+        .join(' | ') || 'None';
+      return '- ' + iss.issueCode + ' | CDK ' + iss.platform + ' | Status: ' + iss.status + '\n  Description: ' + iss.description + '\n  Notes: ' + notes;
+    })
+    .join('\n\n');
+
+  var bodyObj = {
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: [{ text: 'Analyze these ' + scoped.length + ' CDK CRM issues (' + platformScope + ') across Preston Automotive Group:\n\n' + serialized }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          executiveSummary: { type: 'STRING' },
+          prestonOperationalImpact: { type: 'STRING' },
+          causalLinks: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                clusterTitle: { type: 'STRING' },
+                relatedIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+                affectedPlatforms: { type: 'STRING' },
+                rootCauseAnalysis: { type: 'STRING' },
+                multiLocationImpact: { type: 'STRING' }
+              },
+              required: ['clusterTitle', 'relatedIssueCodes', 'affectedPlatforms', 'rootCauseAnalysis', 'multiLocationImpact']
+            }
+          },
+          quickestCodingChanges: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                priorityRank: { type: 'INTEGER' },
+                changeTitle: { type: 'STRING' },
+                speedCategory: { type: 'STRING' },
+                resolvesIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+                technicalHypothesis: { type: 'STRING' },
+                recommendedCodeChange: { type: 'STRING' }
+              },
+              required: ['priorityRank', 'changeTitle', 'speedCategory', 'resolvesIssueCodes', 'technicalHypothesis', 'recommendedCodeChange']
+            }
+          },
+          coreUiMethodology: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                principleTitle: { type: 'STRING' },
+                targetWorkflow: { type: 'STRING' },
+                currentPainPoint: { type: 'STRING' },
+                recommendedMethodology: { type: 'STRING' }
+              },
+              required: ['principleTitle', 'targetWorkflow', 'currentPainPoint', 'recommendedMethodology']
+            }
+          }
+        },
+        required: ['executiveSummary', 'prestonOperationalImpact', 'causalLinks', 'quickestCodingChanges', 'coreUiMethodology']
+      }
+    }
+  };
+
+  var resp = UrlFetchApp.fetch(
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+    {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + oauthToken },
+      payload: JSON.stringify(bodyObj),
+      muteHttpExceptions: true
+    }
+  );
+
+  if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) {
+    throw new Error('Gemini API error (' + resp.getResponseCode() + '): ' + resp.getContentText());
+  }
+
+  var decoded = JSON.parse(resp.getContentText());
+  var rawJson = decoded.candidates[0].content.parts[0].text || '{}';
+  var parsed = JSON.parse(rawJson);
+  parsed.generatedAt = new Date().toISOString();
+  parsed.analyzedIssueCount = scoped.length;
+  parsed.platformScope = platformScope;
+
+  state.db.latestInsights = parsed;
+  saveDb_(state.file, state.db);
+
+  return {
+    ok: true,
+    report: parsed,
+    latestInsights: parsed,
+    issues: state.db.issues,
+    syncedAt: state.db.updatedAt
+  };
+}
+
+

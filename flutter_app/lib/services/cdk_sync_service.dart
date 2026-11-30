@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import '../models/cdk_gemini_insights.dart';
 import '../models/cdk_issue.dart';
 import 'web_bridge_stub.dart'
     if (dart.library.js_interop) 'web_bridge_web.dart';
@@ -88,6 +89,7 @@ class CdkSyncService extends ChangeNotifier {
   String? _lastError;
 
   List<CdkIssue> _issues = <CdkIssue>[];
+  CdkGeminiInsightsReport? _latestInsightsReport;
 
   bool get signedIn => _signedIn;
   bool get isBusy => _isBusy;
@@ -108,6 +110,7 @@ class CdkSyncService extends ChangeNotifier {
   DateTime? get lastSyncedAt => _lastSyncedAt;
   String? get lastError => _lastError;
   List<CdkIssue> get issues => List<CdkIssue>.unmodifiable(_issues);
+  CdkGeminiInsightsReport? get latestInsightsReport => _latestInsightsReport;
 
   void markGeminiPromptShown() {
     _geminiPromptShownThisSession = true;
@@ -268,6 +271,11 @@ class CdkSyncService extends ChangeNotifier {
             .map((e) => CdkIssue.fromJson(Map<String, dynamic>.from(e)))
             .toList();
       }
+      if (map['latestInsights'] is Map) {
+        _latestInsightsReport = CdkGeminiInsightsReport.fromJson(
+          Map<String, dynamic>.from(map['latestInsights'] as Map),
+        );
+      }
       notifyListeners();
     } catch (_) {}
   }
@@ -289,6 +297,8 @@ class CdkSyncService extends ChangeNotifier {
         'deletedIssueIds': _deletedIssueIds,
         'updatedAt': DateTime.now().toUtc().toIso8601String(),
         'issues': _issues.map((e) => e.toJson()).toList(),
+        if (_latestInsightsReport != null)
+          'latestInsights': _latestInsightsReport!.toJson(),
       });
       await _nativeChannel
           .invokeMethod('writeLocalStore', <String, dynamic>{'json': payload});
@@ -420,6 +430,11 @@ class CdkSyncService extends ChangeNotifier {
           .map((e) => CdkIssue.fromJson(Map<String, dynamic>.from(e)))
           .toList();
     }
+    if (data['latestInsights'] is Map) {
+      _latestInsightsReport = CdkGeminiInsightsReport.fromJson(
+        Map<String, dynamic>.from(data['latestInsights'] as Map),
+      );
+    }
   }
 
   Future<void> signOut() async {
@@ -446,6 +461,7 @@ class CdkSyncService extends ChangeNotifier {
     _userName = '';
     _userPhotoUrl = '';
     _issues = <CdkIssue>[];
+    _latestInsightsReport = null;
     await _saveAndroidLocalStore();
     notifyListeners();
   }
@@ -974,6 +990,8 @@ class CdkSyncService extends ChangeNotifier {
       'nextIssueNumber': _nextIssueNumber,
       'deletedIssueIds': _deletedIssueIds,
       'issues': _issues.map((i) => i.toJson()).toList(),
+      if (_latestInsightsReport != null)
+        'latestInsights': _latestInsightsReport!.toJson(),
     };
   }
 
@@ -983,6 +1001,17 @@ class CdkSyncService extends ChangeNotifier {
     }
     if ((remote['spreadsheetUrl'] ?? '').toString().isNotEmpty) {
       _spreadsheetUrl = remote['spreadsheetUrl'].toString();
+    }
+    if (remote['latestInsights'] is Map) {
+      final remInsights = CdkGeminiInsightsReport.fromJson(
+        Map<String, dynamic>.from(remote['latestInsights'] as Map),
+      );
+      if (_latestInsightsReport == null ||
+          remInsights.generatedAt
+                  .compareTo(_latestInsightsReport!.generatedAt) >=
+              0) {
+        _latestInsightsReport = remInsights;
+      }
     }
 
     if (remote['deletedIssueIds'] is Map) {
@@ -1652,5 +1681,293 @@ Rules:
       out.add(iss);
     }
     return out;
+  }
+
+  // ===========================================================================
+  // Page 3: Google Gemini Causal Analysis, Coding Changes & CRM UI Methodology
+  // ===========================================================================
+
+  /// Summarizes logged CDK issues, identifies causal links across Website & Mobile App,
+  /// hypothesizes the fastest high-impact coding fixes, and recommends core CRM UI
+  /// methodologies tailored to Preston Automotive Group's multi-location dealerships.
+  Future<CdkGeminiInsightsReport> generateGeminiIssueInsights({
+    String platformScope = 'All Platforms',
+    bool includeResolved = true,
+  }) async {
+    final scopedIssues = _issues.where((issue) {
+      if (!includeResolved && issue.status == 'Resolved') return false;
+      if (platformScope == 'Website' && issue.platform != 'Website') {
+        return false;
+      }
+      if (platformScope == 'Mobile App' && issue.platform != 'Mobile App') {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    if (scopedIssues.isEmpty) {
+      throw Exception(
+        'No matching CDK issues found for $platformScope${includeResolved ? '' : ' (excluding Resolved)'}. Log at least one issue first or broaden your filter.',
+      );
+    }
+
+    if (_geminiAccessToken.isEmpty) {
+      final granted = await requestGeminiPermission();
+      if (!granted || _geminiAccessToken.isEmpty) {
+        if (kIsWeb && apiBaseUrl.isNotEmpty) {
+          final res = await http
+              .post(
+                Uri.parse('$apiBaseUrl/api/issues/insights'),
+                headers: _jsonHeaders(),
+                body: jsonEncode({
+                  'platformScope': platformScope,
+                  'includeResolved': includeResolved,
+                }),
+              )
+              .timeout(const Duration(seconds: 50));
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          if (res.statusCode >= 300 || data['ok'] == false) {
+            throw Exception(
+                data['error'] ?? 'Failed to generate Gemini insights.');
+          }
+          final report = CdkGeminiInsightsReport.fromJson(
+            Map<String, dynamic>.from(data['report'] as Map),
+          );
+          _latestInsightsReport = report;
+          notifyListeners();
+          return report;
+        }
+        throw Exception(
+          'Google Gemini permission is required to analyze CDK issues using your signed-in Gmail account.',
+        );
+      }
+    }
+
+    final report = await _callGeminiInsightsApi(
+      scopedIssues: scopedIssues,
+      platformScope: platformScope,
+      allowTokenRefreshRetry: true,
+    );
+
+    _latestInsightsReport = report;
+    await _saveAndroidLocalStore();
+    notifyListeners();
+    // Push updated insights snapshot to Google Drive so all devices stay in sync
+    unawaited(syncOnAppOpen(pushAfterMerge: true));
+    return report;
+  }
+
+  Future<CdkGeminiInsightsReport> _callGeminiInsightsApi({
+    required List<CdkIssue> scopedIssues,
+    required String platformScope,
+    required bool allowTokenRefreshRetry,
+  }) async {
+    final systemPrompt = '''
+You are a Principal Automotive CRM Systems Architect, Staff Full-Stack Debugger, and Enterprise UX Director advising CDK engineering leadership.
+
+CRITICAL DOMAIN CONTEXT:
+- CDK is an enterprise automotive CRM (Customer Relationship Management) application actively used across MULTIPLE dealership locations (rooftops) in the Preston Automotive Group of Dealerships.
+- Dealership staff across Preston Automotive Group rooftops (Sales Consultants on the lot using the Mobile App, BDC Agents handling high-volume multi-store internet leads/calls on the Website, Sales Managers desking deals and switching store contexts, and Finance/Service coordinators) rely on seamless real-time sync between CDK's Website and CDK's Mobile App.
+- Multi-location dealership CRM pain points frequently involve multi-rooftop store/tenant context switching, shared customer/lead record locking, cross-rooftop lead routing, mobile auth/token session drops on dealership Wi-Fi-to-cellular transitions, unindexed CRM activity/lead queries, and fragmented UI workflows between Website and Mobile App.
+
+YOUR TASK:
+Analyze the reported CDK CRM issues below and produce a deeply insightful, actionable engineering & UX report with 4 sections:
+1. executiveSummary & prestonOperationalImpact:
+   - Summarize the reported CDK issues and explain how they impact day-to-day CRM operations, lead response speed, showroom productivity, and cross-rooftop coordination across Preston Automotive Group dealerships.
+2. causalLinks:
+   - Group related issues (citing exact Issue IDs like "CDK-1001") and uncover shared underlying root causes or causal chains linking Website and Mobile App symptoms (e.g., race conditions, token/session refresh failures, N+1 multi-rooftop queries, missing idempotency, state desynchronization).
+3. quickestCodingChanges:
+   - Hypothesize and rank (priorityRank 1, 2, 3...) the specific coding & architectural changes that will MOST QUICKLY resolve the largest number of reported CDK app issues. Focus on high-leverage quick wins and concrete code-level changes (API endpoints, caching, database indexing, state stores, background sync queues, auth token interceptors).
+4. coreUiMethodology:
+   - Recommend core application UI/UX methodologies that CDK developers should implement to create a far more functional, resilient multi-location CRM app for Preston Automotive Group (e.g., persistent multi-rooftop context switcher & clear store badges, optimistic UI with offline-first mobile outbox for lot walkarounds, unified progressive disclosure for dense customer/lead timelines, non-blocking inline error recovery, keyboard-driven BDC triage, design/state parity across Website & Mobile App).
+''';
+
+    final serializedIssues = scopedIssues.map((iss) {
+      final notesSnippet = iss.notes.isEmpty
+          ? 'None'
+          : iss.notes.map((n) => '${n.authorName}: ${n.text}').join(' | ');
+      return '- ${iss.issueCode} | Platform: CDK ${iss.platform} | Status: ${iss.status} | Reported: ${iss.createdAt}\n'
+          '  Description: ${iss.description}\n'
+          '  Notes: $notesSnippet'
+          '${iss.evidenceLink.isNotEmpty ? '\n  Evidence: ${iss.evidenceLink}' : ''}';
+    }).join('\n\n');
+
+    final userPrompt = '''
+Analyze these ${scopedIssues.length} CDK CRM issues (Scope: $platformScope) reported across Preston Automotive Group dealerships:
+
+$serializedIssues
+''';
+
+    final requestBody = jsonEncode({
+      'systemInstruction': {
+        'parts': [
+          {'text': systemPrompt}
+        ]
+      },
+      'contents': [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': userPrompt}
+          ]
+        }
+      ],
+      'generationConfig': {
+        'temperature': 0.2,
+        'responseMimeType': 'application/json',
+        'responseSchema': {
+          'type': 'OBJECT',
+          'properties': {
+            'executiveSummary': {'type': 'STRING'},
+            'prestonOperationalImpact': {'type': 'STRING'},
+            'causalLinks': {
+              'type': 'ARRAY',
+              'items': {
+                'type': 'OBJECT',
+                'properties': {
+                  'clusterTitle': {'type': 'STRING'},
+                  'relatedIssueCodes': {
+                    'type': 'ARRAY',
+                    'items': {'type': 'STRING'}
+                  },
+                  'affectedPlatforms': {'type': 'STRING'},
+                  'rootCauseAnalysis': {'type': 'STRING'},
+                  'multiLocationImpact': {'type': 'STRING'},
+                },
+                'required': [
+                  'clusterTitle',
+                  'relatedIssueCodes',
+                  'affectedPlatforms',
+                  'rootCauseAnalysis',
+                  'multiLocationImpact',
+                ],
+              },
+            },
+            'quickestCodingChanges': {
+              'type': 'ARRAY',
+              'items': {
+                'type': 'OBJECT',
+                'properties': {
+                  'priorityRank': {'type': 'INTEGER'},
+                  'changeTitle': {'type': 'STRING'},
+                  'speedCategory': {'type': 'STRING'},
+                  'resolvesIssueCodes': {
+                    'type': 'ARRAY',
+                    'items': {'type': 'STRING'}
+                  },
+                  'technicalHypothesis': {'type': 'STRING'},
+                  'recommendedCodeChange': {'type': 'STRING'},
+                },
+                'required': [
+                  'priorityRank',
+                  'changeTitle',
+                  'speedCategory',
+                  'resolvesIssueCodes',
+                  'technicalHypothesis',
+                  'recommendedCodeChange',
+                ],
+              },
+            },
+            'coreUiMethodology': {
+              'type': 'ARRAY',
+              'items': {
+                'type': 'OBJECT',
+                'properties': {
+                  'principleTitle': {'type': 'STRING'},
+                  'targetWorkflow': {'type': 'STRING'},
+                  'currentPainPoint': {'type': 'STRING'},
+                  'recommendedMethodology': {'type': 'STRING'},
+                },
+                'required': [
+                  'principleTitle',
+                  'targetWorkflow',
+                  'currentPainPoint',
+                  'recommendedMethodology',
+                ],
+              },
+            },
+          },
+          'required': [
+            'executiveSummary',
+            'prestonOperationalImpact',
+            'causalLinks',
+            'quickestCodingChanges',
+            'coreUiMethodology',
+          ],
+        },
+      },
+    });
+
+    final modelsToTry = <String>['gemini-2.5-flash', 'gemini-2.0-flash'];
+    http.Response? lastRes;
+
+    for (final model in modelsToTry) {
+      final res = await http
+          .post(
+            Uri.parse(
+                'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
+            headers: {
+              'Authorization': 'Bearer $_geminiAccessToken',
+              'Content-Type': 'application/json',
+            },
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 55));
+
+      lastRes = res;
+
+      if (res.statusCode == 401 && allowTokenRefreshRetry) {
+        final refreshed =
+            await requestGeminiPermission(invalidateToken: _geminiAccessToken);
+        if (refreshed && _geminiAccessToken.isNotEmpty) {
+          return _callGeminiInsightsApi(
+            scopedIssues: scopedIssues,
+            platformScope: platformScope,
+            allowTokenRefreshRetry: false,
+          );
+        }
+      }
+
+      if (res.statusCode == 404) {
+        continue;
+      }
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        final candidates = (decoded['candidates'] as List?) ?? const [];
+        if (candidates.isEmpty) {
+          throw Exception('Gemini returned no diagnostic insights.');
+        }
+        final parts =
+            (candidates.first['content']?['parts'] as List?) ?? const [];
+        final rawJsonText =
+            parts.isEmpty ? '{}' : (parts.first['text'] ?? '{}').toString();
+        final parsedObj = jsonDecode(rawJsonText) as Map<String, dynamic>;
+        parsedObj['generatedAt'] = DateTime.now().toUtc().toIso8601String();
+        parsedObj['analyzedIssueCount'] = scopedIssues.length;
+        parsedObj['platformScope'] = platformScope;
+        return CdkGeminiInsightsReport.fromJson(parsedObj);
+      }
+
+      String apiMsg = 'Gemini HTTP ${res.statusCode}';
+      try {
+        final errBody = jsonDecode(res.body) as Map<String, dynamic>;
+        final msg = (errBody['error']?['message'] ?? '').toString();
+        if (msg.isNotEmpty) apiMsg = msg;
+      } catch (_) {}
+
+      if (res.statusCode == 403 &&
+          (apiMsg.contains('Generative Language API') ||
+              apiMsg.contains('has not been used') ||
+              apiMsg.contains('SERVICE_DISABLED'))) {
+        throw Exception(
+          'Enable the "Generative Language API" in your Google Cloud Console project (APIs & Services → Library → Generative Language API), then try again.',
+        );
+      }
+      throw Exception(apiMsg);
+    }
+
+    throw Exception(
+        'Unable to reach Google Gemini (${lastRes?.statusCode ?? 'no response'}).');
   }
 }

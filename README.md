@@ -31,6 +31,9 @@ Includes **both** a responsive Web Application (PWA + ready-to-deploy Google App
    - Change any issue's **Target Platform** between **CDK Website** and **CDK Mobile App** at any time after initial entry, with automatic sync to Google Drive and Google Sheets.
    - One-click status updates to mark any issue **`Open`**, **`In Progress`**, **`Unresolved`**, or **`Resolved`** with immediate Google Drive & Google Sheets sync.
    - **Issue Notes**: Chronological notes feed with an inline note composer that syncs every new note automatically to Google Drive and the user's Google Spreadsheet.
+7. **Page 3 — Gemini CRM Diagnostics & UI Lab (Preston Automotive Group)**
+   - Uses Google Gemini (authenticated via the signed-in Gmail user's OAuth token) with built-in domain context that **CDK is a multi-rooftop CRM application used across multiple dealership locations in the Preston Automotive Group of Dealerships**.
+   - Summarizes logged issues, uncovers shared **Causal Links & Root-Cause Clusters** across Website and Mobile App, ranks **High-Impact Coding Changes** for the fastest path to resolution, and recommends **Core Application UI Methodology** for a more functional multi-location CDK CRM app.
 
 ---
 

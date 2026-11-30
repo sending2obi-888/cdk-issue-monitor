@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'screens/gemini_insights_screen.dart';
 import 'screens/report_issue_screen.dart';
 import 'screens/search_issues_screen.dart';
 import 'services/cdk_sync_service.dart';
@@ -366,6 +367,11 @@ class _HomeShellState extends State<_HomeShell> {
                             ),
                             label: const Text('Search & View'),
                           ),
+                          const NavigationRailDestination(
+                            icon: Icon(Icons.psychology_outlined),
+                            selectedIcon: Icon(Icons.psychology_rounded),
+                            label: Text('Gemini Insights'),
+                          ),
                         ],
                       ),
                     if (isWide)
@@ -380,9 +386,18 @@ class _HomeShellState extends State<_HomeShell> {
                                 });
                               },
                             )
-                          : SearchIssuesScreen(
-                              initialSelectedIssueId: _jumpToIssueId,
-                            ),
+                          : _selectedIndex == 1
+                              ? SearchIssuesScreen(
+                                  initialSelectedIssueId: _jumpToIssueId,
+                                )
+                              : GeminiInsightsScreen(
+                                  onJumpToIssue: (issueId) {
+                                    setState(() {
+                                      _jumpToIssueId = issueId;
+                                      _selectedIndex = 1;
+                                    });
+                                  },
+                                ),
                     ),
                   ],
                 ),
@@ -405,6 +420,11 @@ class _HomeShellState extends State<_HomeShell> {
                         child: const Icon(Icons.manage_search_rounded),
                       ),
                       label: 'Search & View',
+                    ),
+                    const NavigationDestination(
+                      icon: Icon(Icons.psychology_outlined),
+                      selectedIcon: Icon(Icons.psychology_rounded),
+                      label: 'Gemini Insights',
                     ),
                   ],
                 ),

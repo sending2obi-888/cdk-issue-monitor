@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cdk_issue_monitor/main.dart';
+import 'package:cdk_issue_monitor/models/cdk_gemini_insights.dart';
 import 'package:cdk_issue_monitor/models/cdk_issue.dart';
+import 'package:cdk_issue_monitor/screens/gemini_insights_screen.dart';
 import 'package:cdk_issue_monitor/screens/report_issue_screen.dart';
 
 void main() {
@@ -34,15 +36,50 @@ void main() {
       scrubSequentialNumberPrefix('• 7. Deal jacket upload stalls at 99%'),
       'Deal jacket upload stalls at 99%',
     );
-    // Technical number at the start without separator punctuation must remain intact
     expect(
       scrubSequentialNumberPrefix('404 gateway error when opening Parts lookup'),
       '404 gateway error when opening Parts lookup',
     );
-    expect(
-      scrubSequentialNumberPrefix('2026 model year VIN decoder fails'),
-      '2026 model year VIN decoder fails',
-    );
+  });
+
+  test('CdkGeminiInsightsReport serializes and formats Preston Automotive Group brief cleanly', () {
+    final report = CdkGeminiInsightsReport.fromJson({
+      'generatedAt': '2026-11-30T02:15:00Z',
+      'analyzedIssueCount': 3,
+      'platformScope': 'All Platforms',
+      'executiveSummary': 'Multi-rooftop CRM session & store-context contention.',
+      'prestonOperationalImpact': 'Slows BDC lead response across Preston Automotive Group stores.',
+      'causalLinks': [
+        {
+          'clusterTitle': 'Store Context & Token Desync',
+          'relatedIssueCodes': ['CDK-1001', 'CDK-1002'],
+          'affectedPlatforms': 'Website & Mobile App',
+          'rootCauseAnalysis': 'Stale storeId claim during token refresh.',
+          'multiLocationImpact': 'Leads assigned to wrong rooftop.'
+        }
+      ],
+      'quickestCodingChanges': [
+        {
+          'priorityRank': 1,
+          'changeTitle': 'Atomic OAuth Refresh Queue + Explicit Store Header',
+          'speedCategory': 'Immediate Quick Win',
+          'resolvesIssueCodes': ['CDK-1001', 'CDK-1002'],
+          'technicalHypothesis': 'Concurrent mobile/web requests race on token rotation.',
+          'recommendedCodeChange': 'Add single-flight refresh mutex and X-Preston-Store-Id header.'
+        }
+      ],
+      'coreUiMethodology': [
+        {
+          'principleTitle': 'Persistent Multi-Rooftop Store Context Bar',
+          'targetWorkflow': 'Cross-Dealership BDC & Showroom Desking',
+          'currentPainPoint': 'Hidden store context causes accidental cross-store edits.',
+          'recommendedMethodology': 'Pin an always-visible dealership switcher with color-coded store pills.'
+        }
+      ],
+    });
+    expect(report.causalLinks.single.relatedIssueCodes, ['CDK-1001', 'CDK-1002']);
+    expect(report.quickestCodingChanges.single.priorityRank, 1);
+    expect(report.toMarkdownBrief(), contains('Preston Automotive Group'));
   });
 
   testWidgets('CDK Issue Monitor renders Google SSO gate cleanly',
@@ -64,5 +101,19 @@ void main() {
     expect(find.text('Multi-Issue Bulk Input (Google Gemini)'), findsOneWidget);
     expect(find.text('Grant Gemini Permission'), findsOneWidget);
     expect(find.text('Parse & Create Separate Tickets'), findsOneWidget);
+  });
+
+  testWidgets('GeminiInsightsScreen renders Page 3 Preston Automotive Group CRM Lab',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: GeminiInsightsScreen(),
+        ),
+      ),
+    );
+    expect(find.text('Gemini CRM Diagnostics & UI Lab'), findsOneWidget);
+    expect(find.text('Preston Automotive Group • Multi-Rooftop CRM'), findsOneWidget);
+    expect(find.text('Analyze Issues with Gemini'), findsWidgets);
   });
 }

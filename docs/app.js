@@ -9,8 +9,11 @@ const state = {
   spreadsheetId: '',
   lastSyncedAt: null,
   syncing: false,
-  activePage: 'report', // 'report' | 'issues'
+  activePage: 'report', // 'report' | 'issues' | 'insights'
   issues: [],
+  latestInsights: null,
+  insightsPlatformScope: 'All Platforms',
+  insightsIncludeResolved: false,
   selectedIssueId: null,
   mobileDetailOpen: false,
   searchQuery: '',
@@ -32,6 +35,7 @@ let lastAutoSyncMs = 0;
 const els = {
   navReportTab: document.getElementById('nav-report-tab'),
   navIssuesTab: document.getElementById('nav-issues-tab'),
+  navInsightsTab: document.getElementById('nav-insights-tab'),
   navIssuesCount: document.getElementById('nav-issues-count'),
   syncStatusPill: document.getElementById('sync-status-pill'),
   syncStatusText: document.getElementById('sync-status-text'),
@@ -49,6 +53,15 @@ const els = {
   authenticatedWorkspace: document.getElementById('authenticated-workspace'),
   pageReport: document.getElementById('page-report-issue'),
   pageSearch: document.getElementById('page-search-issues'),
+  pageInsights: document.getElementById('page-gemini-insights'),
+  insightsPlatformScope: document.getElementById('insights-platform-scope'),
+  insightsIncludeResolved: document.getElementById('insights-include-resolved'),
+  insightsScopeCount: document.getElementById('insights-scope-count'),
+  insightsGrantPermBtn: document.getElementById('insights-grant-perm-btn'),
+  insightsCopyBriefBtn: document.getElementById('insights-copy-brief-btn'),
+  runGeminiInsightsBtn: document.getElementById('run-gemini-insights-btn'),
+  insightsAuthCaption: document.getElementById('insights-auth-caption'),
+  insightsReportContainer: document.getElementById('insights-report-container'),
 
   reportForm: document.getElementById('report-issue-form'),
   platformCardWebsite: document.getElementById('platform-card-website'),
@@ -706,6 +719,244 @@ async function resolveBackendBase() {
   return resolvedApiBase;
 }
 
+function buildPrestonFallbackInsightsBrowser(scopedIssues = [], platformScope = 'All Platforms') {
+  const webCodes = scopedIssues.filter((i) => i.platform === 'Website').map((i) => i.issueCode);
+  const mobCodes = scopedIssues.filter((i) => i.platform === 'Mobile App').map((i) => i.issueCode);
+  const allCodes = scopedIssues.map((i) => i.issueCode);
+
+  const authCodes = scopedIssues
+    .filter((i) =>
+      /\b(login|auth|token|session|mfa|push|sign-in|loop|401|403)\b/i.test(
+        `${i.description} ${(i.notes || []).map((n) => n.text).join(' ')}`
+      )
+    )
+    .map((i) => i.issueCode);
+  const perfCodes = scopedIssues
+    .filter((i) =>
+      /\b(freeze|slow|timeout|hang|stall|latency|500|502|504|404|export|pdf|print|lookup)\b/i.test(
+        `${i.description} ${(i.notes || []).map((n) => n.text).join(' ')}`
+      )
+    )
+    .map((i) => i.issueCode);
+  const syncCodes = scopedIssues
+    .filter((i) => !authCodes.includes(i.issueCode) && !perfCodes.includes(i.issueCode))
+    .map((i) => i.issueCode);
+
+  const causalLinks = [];
+  if (authCodes.length) {
+    causalLinks.push({
+      clusterTitle: 'Multi-Rooftop Session & OAuth/MFA Token Contention',
+      relatedIssueCodes: authCodes,
+      affectedPlatforms:
+        mobCodes.some((c) => authCodes.includes(c)) && webCodes.some((c) => authCodes.includes(c))
+          ? 'Website & Mobile App'
+          : mobCodes.some((c) => authCodes.includes(c))
+            ? 'Mobile App'
+            : 'Website',
+      rootCauseAnalysis:
+        'Concurrent requests during dealership Wi-Fi-to-cellular handoffs or multi-rooftop store switching trigger competing token refreshes without a single-flight mutex, invalidating active CRM sessions.',
+      multiLocationImpact:
+        'Sales consultants walking the lot and BDC reps switching between Preston Automotive Group rooftops get forced into repetitive re-authentication loops.',
+    });
+  }
+  if (perfCodes.length) {
+    causalLinks.push({
+      clusterTitle: 'Synchronous Multi-Store CRM Query & Document Pipeline Blocking',
+      relatedIssueCodes: perfCodes,
+      affectedPlatforms: 'Website & Mobile App',
+      rootCauseAnalysis:
+        'Unbounded cross-rooftop customer/lead lookups and synchronous PDF/deal-jacket generation block the main request thread instead of paginating by active storeId or offloading to async workers.',
+      multiLocationImpact:
+        'High showroom traffic at one Preston Automotive Group store degrades CRM responsiveness across sibling rooftops.',
+    });
+  }
+  if (syncCodes.length || !causalLinks.length) {
+    causalLinks.push({
+      clusterTitle: 'Cross-Platform CRM State & Store-Context Desynchronization',
+      relatedIssueCodes: syncCodes.length ? syncCodes : allCodes.slice(0, 4),
+      affectedPlatforms: 'Website & Mobile App',
+      rootCauseAnalysis:
+        'Client views cache customer, lead, and task mutations locally without optimistic version vectors or active store-context validation headers, causing stale UI reads across devices.',
+      multiLocationImpact:
+        'BDC follow-up notes and showroom check-ins logged at one Preston dealership location appear delayed or mismatched on desktop vs. mobile.',
+    });
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    analyzedIssueCount: scopedIssues.length,
+    platformScope,
+    executiveSummary: `Synthesized ${scopedIssues.length} CDK CRM ${scopedIssues.length === 1 ? 'issue' : 'issues'} (${webCodes.length} Website, ${mobCodes.length} Mobile App). Across Preston Automotive Group's multi-location dealership environment, reported defects cluster around session/store-context state management, synchronous cross-rooftop API queries, and Website-to-Mobile state parity.`,
+    prestonOperationalImpact:
+      'Directly impacts BDC internet-lead speed-to-contact, lot walkaround mobile check-ins, and manager desking velocity when staff operate across multiple Preston Automotive Group rooftops.',
+    causalLinks,
+    quickestCodingChanges: [
+      {
+        priorityRank: 1,
+        changeTitle: 'Single-Flight Auth Refresh Mutex + Explicit X-Store-Context Header',
+        speedCategory: 'Immediate Quick Win (1–2 Days)',
+        resolvesIssueCodes: authCodes.length ? authCodes : allCodes.slice(0, 2),
+        technicalHypothesis:
+          'Parallel API calls race during token rotation and rely on mutable server-side store cookies when staff switch Preston rooftops.',
+        recommendedCodeChange:
+          'Implement a shared Promise/Future single-flight token refresh interceptor in both Web and Mobile HTTP clients and pass an immutable X-Dealership-Rooftop-Id header on every CRM API call.',
+      },
+      {
+        priorityRank: 2,
+        changeTitle: 'Composite Rooftop Indexing + Async Background Worker for Exports',
+        speedCategory: 'Short-Term Fix (3–5 Days)',
+        resolvesIssueCodes: perfCodes.length ? perfCodes : allCodes.slice(0, 3),
+        technicalHypothesis:
+          'CRM customer/lead endpoints scan across all Preston Automotive Group rooftops without a composite (group_id, store_id, updated_at DESC) index and generate PDFs inline.',
+        recommendedCodeChange:
+          'Add composite store-scoped DB indexes, enforce cursor pagination (limit 50), and move PDF/report rendering to an async job queue with WebSocket/SSE completion events.',
+      },
+      {
+        priorityRank: 3,
+        changeTitle: 'Offline-Tolerant Outbox Queue & Idempotent Mutation Keys',
+        speedCategory: 'Core Reliability Fix (1 Sprint)',
+        resolvesIssueCodes: syncCodes.length ? syncCodes : allCodes,
+        technicalHypothesis:
+          'Mobile lot dead-zones drop in-flight POST/PATCH requests for CRM notes, tasks, and lead status updates.',
+        recommendedCodeChange:
+          'Persist CRM mutations in a local SQLite/IndexedDB outbox with client-generated Idempotency-Key UUIDs and automatic exponential-backoff replay.',
+      },
+    ],
+    coreUiMethodology: [
+      {
+        principleTitle: 'Persistent Multi-Rooftop Dealership Context Bar',
+        targetWorkflow: 'Multi-Location BDC Triage & Manager Desking',
+        currentPainPoint:
+          'Users working across multiple Preston Automotive Group stores lose track of which dealership rooftop is active or trigger cross-store data collisions.',
+        recommendedMethodology:
+          'Pin a high-contrast Dealership Context Switcher in the global app shell with distinct store badges on every lead card, URL-bound store routing, and instant rooftop filtering.',
+      },
+      {
+        principleTitle: 'Optimistic UI with Local-First Sync Indicators',
+        targetWorkflow: 'Mobile Lot Walkarounds & Customer Check-In',
+        currentPainPoint:
+          'Blocking full-screen spinners freeze the UI when cellular/Wi-Fi signal fluctuates on dealership lots.',
+        recommendedMethodology:
+          'Apply optimistic state updates immediately on tap, queue mutations locally, and display a subtle non-blocking sync pill ("Synced" / "1 change queued — retrying") instead of modal spinners.',
+      },
+      {
+        principleTitle: 'Progressive Disclosure & Split-Pane CRM Workspaces',
+        targetWorkflow: 'High-Volume Lead Follow-Up & Customer Timeline Review',
+        currentPainPoint:
+          'Dense legacy modal stacks force BDC agents and sales staff through excessive page reloads to log a note or change lead status.',
+        recommendedMethodology:
+          'Adopt a master-detail split-pane layout on desktop/tablet and bottom-sheet quick actions on mobile so status changes, call logs, and notes happen inline with zero page reloads.',
+      },
+    ],
+  };
+}
+
+async function callGeminiInsightsBrowser(scopedIssues, platformScope, bearerToken) {
+  if (!bearerToken) {
+    return buildPrestonFallbackInsightsBrowser(scopedIssues, platformScope);
+  }
+  const systemPrompt = `You are a Principal Automotive CRM Systems Architect, Staff Full-Stack Debugger, and Enterprise UX Director advising CDK engineering leadership.
+CRITICAL DOMAIN CONTEXT:
+- CDK is an enterprise automotive CRM application actively used across MULTIPLE dealership locations (rooftops) in the Preston Automotive Group of Dealerships.
+Analyze the reported CDK CRM issues and return:
+1. executiveSummary & prestonOperationalImpact
+2. causalLinks (grouping exact Issue IDs and uncovering shared root causes across Website & Mobile App)
+3. quickestCodingChanges (ranked hypotheses on coding changes that will most quickly solve the CDK app issues)
+4. coreUiMethodology (core UI/UX methodologies developers should implement for a more functional multi-location CDK CRM app).`;
+
+  const serialized = scopedIssues
+    .map((iss) => {
+      const notes = (iss.notes || []).map((n) => `${n.authorName || n.authorEmail}: ${n.text}`).join(' | ') || 'None';
+      return `- ${iss.issueCode} | CDK ${iss.platform} | Status: ${iss.status}\n  Description: ${iss.description}\n  Notes: ${notes}`;
+    })
+    .join('\n\n');
+
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: [{ text: `Analyze these ${scopedIssues.length} CDK CRM issues (${platformScope}) across Preston Automotive Group:\n\n${serialized}` }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          executiveSummary: { type: 'STRING' },
+          prestonOperationalImpact: { type: 'STRING' },
+          causalLinks: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                clusterTitle: { type: 'STRING' },
+                relatedIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+                affectedPlatforms: { type: 'STRING' },
+                rootCauseAnalysis: { type: 'STRING' },
+                multiLocationImpact: { type: 'STRING' },
+              },
+              required: ['clusterTitle', 'relatedIssueCodes', 'affectedPlatforms', 'rootCauseAnalysis', 'multiLocationImpact'],
+            },
+          },
+          quickestCodingChanges: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                priorityRank: { type: 'INTEGER' },
+                changeTitle: { type: 'STRING' },
+                speedCategory: { type: 'STRING' },
+                resolvesIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+                technicalHypothesis: { type: 'STRING' },
+                recommendedCodeChange: { type: 'STRING' },
+              },
+              required: ['priorityRank', 'changeTitle', 'speedCategory', 'resolvesIssueCodes', 'technicalHypothesis', 'recommendedCodeChange'],
+            },
+          },
+          coreUiMethodology: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                principleTitle: { type: 'STRING' },
+                targetWorkflow: { type: 'STRING' },
+                currentPainPoint: { type: 'STRING' },
+                recommendedMethodology: { type: 'STRING' },
+              },
+              required: ['principleTitle', 'targetWorkflow', 'currentPainPoint', 'recommendedMethodology'],
+            },
+          },
+        },
+        required: ['executiveSummary', 'prestonOperationalImpact', 'causalLinks', 'quickestCodingChanges', 'coreUiMethodology'],
+      },
+    },
+  });
+
+  for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bearerToken}`, 'Content-Type': 'application/json' },
+        body,
+      }
+    );
+    if (res.status === 404) continue;
+    if (res.ok) {
+      const data = await res.json();
+      const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const parsed = JSON.parse(rawJson);
+      return {
+        generatedAt: new Date().toISOString(),
+        analyzedIssueCount: scopedIssues.length,
+        platformScope,
+        ...parsed,
+      };
+    }
+    const errJson = await res.json().catch(() => ({}));
+    throw new Error(errJson?.error?.message || `Gemini HTTP ${res.status}`);
+  }
+  return buildPrestonFallbackInsightsBrowser(scopedIssues, platformScope);
+}
+
 async function handleGisDirectApi(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const body = options.body ? JSON.parse(options.body) : {};
@@ -729,6 +980,27 @@ async function handleGisDirectApi(url, options = {}) {
   }
   if (url === '/api/sync') {
     return syncBrowserDirectWithGoogleDrive(session);
+  }
+  if (url === '/api/issues/insights' && method === 'POST') {
+    const platformScope = String(body.platformScope || 'All Platforms');
+    const includeResolved = Boolean(body.includeResolved);
+    const cached = readStandaloneStore();
+    const scoped = (cached.issues || []).filter((iss) => {
+      if (!includeResolved && iss.status === 'Resolved') return false;
+      if (platformScope === 'Website' && iss.platform !== 'Website') return false;
+      if (platformScope === 'Mobile App' && iss.platform !== 'Mobile App') return false;
+      return true;
+    });
+    if (!scoped.length) {
+      throw new Error(`No matching CDK issues found for ${platformScope}.`);
+    }
+    const gemToken = state.geminiAccessToken || session.accessToken || '';
+    const report = await callGeminiInsightsBrowser(scoped, platformScope, gemToken);
+    await syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
+      store.latestInsights = report;
+      return null;
+    });
+    return { ok: true, report, latestInsights: report };
   }
   if (url === '/api/issues' && method === 'POST') {
     return syncBrowserDirectWithGoogleDrive(session, async ({ store, token, attFolderId }) => {
@@ -963,6 +1235,29 @@ async function handleStandaloneApi(url, options = {}) {
     writeStandaloneStore(store);
     return { ok: true, ...store, syncedAt: store.lastSyncedAt };
   }
+  if (url === '/api/issues/insights' && method === 'POST') {
+    const platformScope = String(body.platformScope || 'All Platforms');
+    const includeResolved = Boolean(body.includeResolved);
+    const scoped = (store.issues || []).filter((iss) => {
+      if (!includeResolved && iss.status === 'Resolved') return false;
+      if (platformScope === 'Website' && iss.platform !== 'Website') return false;
+      if (platformScope === 'Mobile App' && iss.platform !== 'Mobile App') return false;
+      return true;
+    });
+    if (!scoped.length) {
+      throw new Error(
+        `No matching CDK issues found for ${platformScope}. Log an issue first or broaden your filter.`
+      );
+    }
+    const report = await callGeminiInsightsBrowser(
+      scoped,
+      platformScope,
+      state.geminiAccessToken || ''
+    );
+    store.latestInsights = report;
+    writeStandaloneStore(store);
+    return { ok: true, report, latestInsights: report, ...store };
+  }
   if (url === '/api/issues/parse-multi' && method === 'POST') {
     const tickets = await callGeminiWithBearer(
       body.rawText,
@@ -1140,6 +1435,9 @@ async function apiJson(url, options = {}) {
     ) {
       return callGas('gasSyncAll');
     }
+    if (url === '/api/issues/insights' && method === 'POST') {
+      return callGas('gasGenerateGeminiInsights', body);
+    }
     if (url === '/api/issues/parse-multi' && method === 'POST') {
       return callGas('gasParseMultiIssues', body.rawText, body.defaultPlatform);
     }
@@ -1243,6 +1541,9 @@ function applyServerState(data) {
     if (!state.userChangedPlatformInDraft && state.issues.length > 0) {
       setReportPlatformSelection(state.issues[0].platform);
     }
+  }
+  if (data.latestInsights && typeof data.latestInsights === 'object') {
+    state.latestInsights = data.latestInsights;
   }
   renderAll();
 }
@@ -1816,7 +2117,8 @@ async function handleAdditionalFilesOnIssue(issueId, fileList) {
 // Rendering
 // ============================================================================
 function switchPage(page) {
-  state.activePage = page === 'issues' ? 'issues' : 'report';
+  state.activePage =
+    page === 'issues' ? 'issues' : page === 'insights' ? 'insights' : 'report';
   renderAll();
 }
 
@@ -1865,6 +2167,10 @@ function renderHeaderAndGate() {
   els.navReportTab.setAttribute('aria-selected', String(state.activePage === 'report'));
   els.navIssuesTab.classList.toggle('active', state.activePage === 'issues');
   els.navIssuesTab.setAttribute('aria-selected', String(state.activePage === 'issues'));
+  if (els.navInsightsTab) {
+    els.navInsightsTab.classList.toggle('active', state.activePage === 'insights');
+    els.navInsightsTab.setAttribute('aria-selected', String(state.activePage === 'insights'));
+  }
 
   if (!state.signedIn) {
     els.headerSigninBtn.classList.remove('hidden');
@@ -1910,9 +2216,13 @@ function renderHeaderAndGate() {
     els.geminiPermBadge.textContent = `✓ Gemini Connected (${email})`;
     els.grantGeminiPermBtn.classList.toggle('hidden', state.geminiGranted);
   }
+  if (els.insightsGrantPermBtn) {
+    els.insightsGrantPermBtn.classList.toggle('hidden', state.geminiGranted);
+  }
 
   els.pageReport.classList.toggle('hidden', state.activePage !== 'report');
   els.pageSearch.classList.toggle('hidden', state.activePage !== 'issues');
+  els.pageInsights?.classList.toggle('hidden', state.activePage !== 'insights');
 }
 
 function renderIssuesPage() {
@@ -2262,10 +2572,224 @@ function renderIssueDetail(issue) {
     });
 }
 
+function formatInsightsBriefMarkdown(r) {
+  if (!r) return '';
+  const lines = [
+    '# CDK CRM Diagnostic & Engineering Brief — Preston Automotive Group',
+    `Generated: ${r.generatedAt} | Issues Analyzed: ${r.analyzedIssueCount} (${r.platformScope})`,
+    '',
+    '## 1. Executive Summary & Multi-Location CRM Impact',
+    r.executiveSummary || '',
+    r.prestonOperationalImpact ? `\nPreston Dealership Impact: ${r.prestonOperationalImpact}` : '',
+    '',
+    '## 2. Causal Links & Shared Root-Cause Clusters',
+    ...(r.causalLinks || []).map(
+      (c) =>
+        `### ${c.clusterTitle} (${c.affectedPlatforms})\n- Tickets: ${(c.relatedIssueCodes || []).join(', ')}\n- Root Cause: ${c.rootCauseAnalysis}\n- Multi-Location Impact: ${c.multiLocationImpact}`
+    ),
+    '',
+    '## 3. Fastest High-Impact Coding Changes',
+    ...(r.quickestCodingChanges || []).map(
+      (f) =>
+        `### #${f.priorityRank}: ${f.changeTitle} [${f.speedCategory}]\n- Resolves: ${(f.resolvesIssueCodes || []).join(', ')}\n- Hypothesis: ${f.technicalHypothesis}\n- Code Change: ${f.recommendedCodeChange}`
+    ),
+    '',
+    '## 4. Core Application UI Methodology for CDK CRM',
+    ...(r.coreUiMethodology || []).map(
+      (u) =>
+        `### ${u.principleTitle} (${u.targetWorkflow})\n- Pain Point: ${u.currentPainPoint}\n- Recommended Methodology: ${u.recommendedMethodology}`
+    ),
+  ];
+  return lines.join('\n');
+}
+
+function renderInsightsPage() {
+  if (!els.insightsReportContainer) return;
+  const scope = els.insightsPlatformScope?.value || state.insightsPlatformScope;
+  const includeRes = Boolean(els.insightsIncludeResolved?.checked);
+  const matching = state.issues.filter((iss) => {
+    if (!includeRes && iss.status === 'Resolved') return false;
+    if (scope === 'Website' && iss.platform !== 'Website') return false;
+    if (scope === 'Mobile App' && iss.platform !== 'Mobile App') return false;
+    return true;
+  });
+
+  if (els.insightsScopeCount) {
+    els.insightsScopeCount.textContent = `${matching.length} ${matching.length === 1 ? 'issue' : 'issues'} in scope`;
+  }
+
+  const r = state.latestInsights;
+  els.insightsCopyBriefBtn?.classList.toggle('hidden', !r);
+  if (els.runGeminiInsightsBtn) {
+    els.runGeminiInsightsBtn.querySelector('span').textContent = r
+      ? 'Refresh Gemini Analysis'
+      : 'Analyze Issues with Gemini';
+  }
+
+  if (!r) {
+    els.insightsReportContainer.innerHTML = `
+      <div class="empty-state">
+        <h3>${state.issues.length === 0 ? 'Log CDK Issues to Generate Gemini Diagnostics' : `Ready to Synthesize ${matching.length} CDK CRM ${matching.length === 1 ? 'Issue' : 'Issues'}`}</h3>
+        <p style="max-width: 580px; margin: 8px auto 0;">
+          Google Gemini will analyze your reported CDK Website &amp; Mobile App tickets with full context of Preston Automotive Group's multi-location dealership CRM operations to uncover causal links, rank the fastest coding changes, and recommend core CRM UI methodologies.
+        </p>
+      </div>
+    `;
+    return;
+  }
+
+  const renderTicketChips = (codes = []) =>
+    codes.length
+      ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;">${codes
+          .map(
+            (code) =>
+              `<button type="button" class="ticket-jump-chip" data-jump-code="${escapeHtml(code)}">${escapeHtml(code)}</button>`
+          )
+          .join('')}</div>`
+      : '';
+
+  els.insightsReportContainer.innerHTML = `
+    <div class="field-hint" style="margin-bottom: 12px; font-weight: 600;">
+      Last generated ${escapeHtml(formatDateTime(r.generatedAt))} • Analyzed ${escapeHtml(String(r.analyzedIssueCount || 0))} issues (${escapeHtml(r.platformScope || 'All Platforms')})
+    </div>
+
+    <div class="insights-section-card">
+      <div class="insights-section-head">
+        <h2>1. Executive Summary &amp; Preston Automotive Group CRM Impact</h2>
+        <p>Cross-rooftop synthesis across Website &amp; Mobile App CRM workflows</p>
+      </div>
+      <p style="margin: 0; font-size: 0.94rem; color: var(--ink-strong);">${escapeHtml(r.executiveSummary || '')}</p>
+      ${
+        r.prestonOperationalImpact
+          ? `<div class="insights-code-box" style="border-left-color: var(--brand-primary); margin-top: 12px;">
+              <strong>Preston Automotive Group Dealership Impact:</strong> ${escapeHtml(r.prestonOperationalImpact)}
+            </div>`
+          : ''
+      }
+    </div>
+
+    <div class="insights-section-card">
+      <div class="insights-section-head">
+        <h2>2. Causal Links &amp; Shared Root-Cause Clusters</h2>
+        <p>How separate Website and Mobile App symptoms trace back to shared underlying causes</p>
+      </div>
+      ${(r.causalLinks || [])
+        .map(
+          (c) => `
+          <div class="insights-item-card">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:0.95rem;color:var(--ink-strong);">${escapeHtml(c.clusterTitle)}</strong>
+              <span class="platform-tag">${escapeHtml(c.affectedPlatforms)}</span>
+            </div>
+            ${renderTicketChips(c.relatedIssueCodes)}
+            <p style="margin:6px 0 0;font-size:0.9rem;">${escapeHtml(c.rootCauseAnalysis)}</p>
+            ${
+              c.multiLocationImpact
+                ? `<p style="margin:6px 0 0;font-size:0.82rem;color:var(--ink-muted);font-style:italic;">Store Impact: ${escapeHtml(c.multiLocationImpact)}</p>`
+                : ''
+            }
+          </div>
+        `
+        )
+        .join('')}
+    </div>
+
+    <div class="insights-section-card">
+      <div class="insights-section-head">
+        <h2>3. High-Impact Coding Changes (Fastest Path to Resolution)</h2>
+        <p>Prioritized engineering hypotheses ranked by speed-to-resolution and ticket leverage</p>
+      </div>
+      ${(r.quickestCodingChanges || [])
+        .map(
+          (f) => `
+          <div class="insights-item-card">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="priority-pill">Priority #${escapeHtml(String(f.priorityRank))}</span>
+              <span class="status-badge" data-status="Resolved">${escapeHtml(f.speedCategory)}</span>
+              <strong style="font-size:0.95rem;color:var(--ink-strong);">${escapeHtml(f.changeTitle)}</strong>
+            </div>
+            ${renderTicketChips(f.resolvesIssueCodes)}
+            <p style="margin:6px 0 0;font-size:0.9rem;"><strong>Hypothesis:</strong> ${escapeHtml(f.technicalHypothesis)}</p>
+            <div class="insights-code-box">
+              <strong>Recommended Code Change:</strong> ${escapeHtml(f.recommendedCodeChange)}
+            </div>
+          </div>
+        `
+        )
+        .join('')}
+    </div>
+
+    <div class="insights-section-card">
+      <div class="insights-section-head">
+        <h2>4. Core Application UI Methodology for a More Functional CDK CRM</h2>
+        <p>Actionable UX &amp; frontend architecture methodologies for Preston Automotive Group dealership teams</p>
+      </div>
+      ${(r.coreUiMethodology || [])
+        .map(
+          (u) => `
+          <div class="insights-item-card">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:0.95rem;color:var(--ink-strong);">${escapeHtml(u.principleTitle)}</strong>
+              <span class="platform-tag">${escapeHtml(u.targetWorkflow)}</span>
+            </div>
+            ${
+              u.currentPainPoint
+                ? `<p style="margin:6px 0 0;font-size:0.83rem;color:var(--ink-muted);">Current Friction: ${escapeHtml(u.currentPainPoint)}</p>`
+                : ''
+            }
+            <p style="margin:6px 0 0;font-size:0.9rem;">${escapeHtml(u.recommendedMethodology)}</p>
+          </div>
+        `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+async function handleRunGeminiInsights() {
+  const okPerm = await ensureGeminiPermissionBeforeParse();
+  if (!okPerm) return;
+
+  const platformScope = els.insightsPlatformScope?.value || 'All Platforms';
+  const includeResolved = Boolean(els.insightsIncludeResolved?.checked);
+
+  try {
+    els.runGeminiInsightsBtn.disabled = true;
+    els.runGeminiInsightsBtn.querySelector('span').textContent =
+      'Analyzing with Gemini…';
+    setSyncIndicator('syncing', 'Synthesizing CRM insights with Gemini…');
+
+    const res = await apiJson('/api/issues/insights', {
+      method: 'POST',
+      body: JSON.stringify({
+        platformScope,
+        includeResolved,
+        geminiAccessToken: state.geminiAccessToken || '',
+      }),
+    });
+
+    if (res.report) {
+      state.latestInsights = res.report;
+    }
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast('Gemini causal links, coding fixes & UI methodology updated!');
+  } catch (err) {
+    setSyncIndicator('error', 'Analysis error');
+    showToast(err.message || 'Failed to generate Gemini insights.');
+  } finally {
+    els.runGeminiInsightsBtn.disabled = false;
+    renderInsightsPage();
+  }
+}
+
 function renderAll() {
   renderHeaderAndGate();
   if (state.signedIn && state.activePage === 'issues') {
     renderIssuesPage();
+  }
+  if (state.signedIn && state.activePage === 'insights') {
+    renderInsightsPage();
   }
 }
 
@@ -2274,6 +2798,40 @@ function renderAll() {
 // ============================================================================
 els.navReportTab.addEventListener('click', () => switchPage('report'));
 els.navIssuesTab.addEventListener('click', () => switchPage('issues'));
+els.navInsightsTab?.addEventListener('click', () => switchPage('insights'));
+
+els.insightsPlatformScope?.addEventListener('change', () => {
+  state.insightsPlatformScope = els.insightsPlatformScope.value;
+  renderInsightsPage();
+});
+els.insightsIncludeResolved?.addEventListener('change', () => {
+  state.insightsIncludeResolved = els.insightsIncludeResolved.checked;
+  renderInsightsPage();
+});
+els.insightsGrantPermBtn?.addEventListener('click', () => {
+  openGeminiPermissionModal();
+});
+els.runGeminiInsightsBtn?.addEventListener('click', handleRunGeminiInsights);
+els.insightsCopyBriefBtn?.addEventListener('click', async () => {
+  if (!state.latestInsights) return;
+  try {
+    await navigator.clipboard.writeText(formatInsightsBriefMarkdown(state.latestInsights));
+    showToast('Copied CDK Engineering & UI Brief to clipboard!');
+  } catch {
+    showToast('Could not copy to clipboard.');
+  }
+});
+els.insightsReportContainer?.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-jump-code]');
+  if (!chip) return;
+  const code = chip.getAttribute('data-jump-code').toUpperCase();
+  const found = state.issues.find((i) => String(i.issueCode || '').toUpperCase() === code);
+  if (found) {
+    state.selectedIssueId = found.id;
+    state.mobileDetailOpen = true;
+    switchPage('issues');
+  }
+});
 
 els.headerSigninBtn.addEventListener('click', handleGoogleSignIn);
 els.gateSigninBtn.addEventListener('click', handleGoogleSignIn);

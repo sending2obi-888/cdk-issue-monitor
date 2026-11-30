@@ -482,6 +482,260 @@ Split the user's input into separate, distinct issue tickets.
       return;
     }
 
+function buildPrestonFallbackInsights(scopedIssues = [], platformScope = 'All Platforms') {
+  const webCodes = scopedIssues.filter((i) => i.platform === 'Website').map((i) => i.issueCode);
+  const mobCodes = scopedIssues.filter((i) => i.platform === 'Mobile App').map((i) => i.issueCode);
+  const allCodes = scopedIssues.map((i) => i.issueCode);
+
+  const authCodes = scopedIssues
+    .filter((i) => /\b(login|auth|token|session|mfa|push|sign-in|loop|401|403)\b/i.test(`${i.description} ${(i.notes || []).map((n) => n.text).join(' ')}`))
+    .map((i) => i.issueCode);
+  const perfCodes = scopedIssues
+    .filter((i) => /\b(freeze|slow|timeout|hang|stall|latency|500|502|504|404|export|pdf|print|lookup)\b/i.test(`${i.description} ${(i.notes || []).map((n) => n.text).join(' ')}`))
+    .map((i) => i.issueCode);
+  const syncCodes = scopedIssues
+    .filter((i) => !authCodes.includes(i.issueCode) && !perfCodes.includes(i.issueCode))
+    .map((i) => i.issueCode);
+
+  const causalLinks = [];
+  if (authCodes.length) {
+    causalLinks.push({
+      clusterTitle: 'Multi-Rooftop Session & OAuth/MFA Token Contention',
+      relatedIssueCodes: authCodes,
+      affectedPlatforms: mobCodes.some((c) => authCodes.includes(c)) && webCodes.some((c) => authCodes.includes(c))
+        ? 'Website & Mobile App'
+        : mobCodes.some((c) => authCodes.includes(c)) ? 'Mobile App' : 'Website',
+      rootCauseAnalysis:
+        'Concurrent requests during dealership Wi-Fi-to-cellular handoffs or multi-rooftop store switching trigger competing token refreshes without a single-flight mutex, invalidating active CRM sessions.',
+      multiLocationImpact:
+        'Sales consultants walking the lot and BDC reps switching between Preston Automotive Group rooftops get forced into repetitive re-authentication loops.',
+    });
+  }
+  if (perfCodes.length) {
+    causalLinks.push({
+      clusterTitle: 'Synchronous Multi-Store CRM Query & Document Pipeline Blocking',
+      relatedIssueCodes: perfCodes,
+      affectedPlatforms: 'Website & Mobile App',
+      rootCauseAnalysis:
+        'Unbounded cross-rooftop customer/lead lookups and synchronous PDF/deal-jacket generation block the main request thread instead of paginating by active storeId or offloading to async workers.',
+      multiLocationImpact:
+        'High showroom traffic at one Preston Automotive Group store degrades CRM responsiveness across sibling rooftops.',
+    });
+  }
+  if (syncCodes.length || !causalLinks.length) {
+    causalLinks.push({
+      clusterTitle: 'Cross-Platform CRM State & Store-Context Desynchronization',
+      relatedIssueCodes: syncCodes.length ? syncCodes : allCodes.slice(0, 4),
+      affectedPlatforms: 'Website & Mobile App',
+      rootCauseAnalysis:
+        'Client views cache customer, lead, and task mutations locally without optimistic version vectors or active store-context validation headers, causing stale UI reads across devices.',
+      multiLocationImpact:
+        'BDC follow-up notes and showroom check-ins logged at one Preston dealership location appear delayed or mismatched on desktop vs. mobile.',
+    });
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    analyzedIssueCount: scopedIssues.length,
+    platformScope,
+    executiveSummary: `Synthesized ${scopedIssues.length} CDK CRM ${scopedIssues.length === 1 ? 'issue' : 'issues'} (${webCodes.length} Website, ${mobCodes.length} Mobile App). Across Preston Automotive Group's multi-location dealership environment, reported defects cluster around session/store-context state management, synchronous cross-rooftop API queries, and Website-to-Mobile state parity.`,
+    prestonOperationalImpact:
+      'Directly impacts BDC internet-lead speed-to-contact, lot walkaround mobile check-ins, and manager desking velocity when staff operate across multiple Preston Automotive Group rooftops.',
+    causalLinks,
+    quickestCodingChanges: [
+      {
+        priorityRank: 1,
+        changeTitle: 'Single-Flight Auth Refresh Mutex + Explicit X-Store-Context Header',
+        speedCategory: 'Immediate Quick Win (1–2 Days)',
+        resolvesIssueCodes: authCodes.length ? authCodes : allCodes.slice(0, 2),
+        technicalHypothesis:
+          'Parallel API calls race during token rotation and rely on mutable server-side store cookies when staff switch Preston rooftops.',
+        recommendedCodeChange:
+          'Implement a shared Promise/Future single-flight token refresh interceptor in both Web and Mobile HTTP clients and pass an immutable X-Dealership-Rooftop-Id header on every CRM API call.',
+      },
+      {
+        priorityRank: 2,
+        changeTitle: 'Composite Rooftop Indexing + Async Background Worker for Exports',
+        speedCategory: 'Short-Term Fix (3–5 Days)',
+        resolvesIssueCodes: perfCodes.length ? perfCodes : allCodes.slice(0, 3),
+        technicalHypothesis:
+          'CRM customer/lead endpoints scan across all Preston Automotive Group rooftops without a composite (group_id, store_id, updated_at DESC) index and generate PDFs inline.',
+        recommendedCodeChange:
+          'Add composite store-scoped DB indexes, enforce cursor pagination (limit 50), and move PDF/report rendering to an async job queue with WebSocket/SSE completion events.',
+      },
+      {
+        priorityRank: 3,
+        changeTitle: 'Offline-Tolerant Outbox Queue & Idempotent Mutation Keys',
+        speedCategory: 'Core Reliability Fix (1 Sprint)',
+        resolvesIssueCodes: syncCodes.length ? syncCodes : allCodes,
+        technicalHypothesis:
+          'Mobile lot dead-zones drop in-flight POST/PATCH requests for CRM notes, tasks, and lead status updates.',
+        recommendedCodeChange:
+          'Persist CRM mutations in a local SQLite/IndexedDB outbox with client-generated Idempotency-Key UUIDs and automatic exponential-backoff replay.',
+      },
+    ],
+    coreUiMethodology: [
+      {
+        principleTitle: 'Persistent Multi-Rooftop Dealership Context Bar',
+        targetWorkflow: 'Multi-Location BDC Triage & Manager Desking',
+        currentPainPoint:
+          'Users working across multiple Preston Automotive Group stores lose track of which dealership rooftop is active or trigger cross-store data collisions.',
+        recommendedMethodology:
+          'Pin a high-contrast Dealership Context Switcher in the global app shell with distinct store badges on every lead card, URL-bound store routing, and instant rooftop filtering.',
+      },
+      {
+        principleTitle: 'Optimistic UI with Local-First Sync Indicators',
+        targetWorkflow: 'Mobile Lot Walkarounds & Customer Check-In',
+        currentPainPoint:
+          'Blocking full-screen spinners freeze the UI when cellular/Wi-Fi signal fluctuates on dealership lots.',
+        recommendedMethodology:
+          'Apply optimistic state updates immediately on tap, queue mutations locally, and display a subtle non-blocking sync pill ("Synced" / "1 change queued — retrying") instead of modal spinners.',
+      },
+      {
+        principleTitle: 'Progressive Disclosure & Split-Pane CRM Workspaces',
+        targetWorkflow: 'High-Volume Lead Follow-Up & Customer Timeline Review',
+        currentPainPoint:
+          'Dense legacy modal stacks force BDC agents and sales staff through excessive page reloads to log a note or change lead status.',
+        recommendedMethodology:
+          'Adopt a master-detail split-pane layout on desktop/tablet and bottom-sheet quick actions on mobile so status changes, call logs, and notes happen inline with zero page reloads.',
+      },
+    ],
+  };
+}
+
+async function generateGeminiInsightsWithBearer(scopedIssues, platformScope, bearerToken) {
+  if (!bearerToken) {
+    return buildPrestonFallbackInsights(scopedIssues, platformScope);
+  }
+
+  const systemPrompt = `You are a Principal Automotive CRM Systems Architect, Staff Full-Stack Debugger, and Enterprise UX Director advising CDK engineering leadership.
+CRITICAL DOMAIN CONTEXT:
+- CDK is an enterprise automotive CRM application actively used across MULTIPLE dealership locations (rooftops) in the Preston Automotive Group of Dealerships.
+- Dealership staff across Preston Automotive Group rooftops (Sales Consultants on the lot using the Mobile App, BDC Agents handling multi-store leads on the Website, and Sales Managers switching store contexts) rely on seamless Website & Mobile App sync.
+Analyze the reported CDK CRM issues and return:
+1. executiveSummary & prestonOperationalImpact
+2. causalLinks (grouping exact Issue IDs and uncovering shared root causes across Website & Mobile App)
+3. quickestCodingChanges (ranked hypotheses on coding changes that will most quickly solve the CDK app issues)
+4. coreUiMethodology (core UI/UX methodologies developers should implement for a more functional multi-location CDK CRM app).`;
+
+  const serialized = scopedIssues
+    .map((iss) => {
+      const notes = (iss.notes || []).map((n) => `${n.authorName || n.authorEmail}: ${n.text}`).join(' | ') || 'None';
+      return `- ${iss.issueCode} | CDK ${iss.platform} | Status: ${iss.status}\n  Description: ${iss.description}\n  Notes: ${notes}`;
+    })
+    .join('\n\n');
+
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: [{ text: `Analyze these ${scopedIssues.length} CDK CRM issues (${platformScope}) across Preston Automotive Group:\n\n${serialized}` }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          executiveSummary: { type: 'STRING' },
+          prestonOperationalImpact: { type: 'STRING' },
+          causalLinks: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                clusterTitle: { type: 'STRING' },
+                relatedIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+                affectedPlatforms: { type: 'STRING' },
+                rootCauseAnalysis: { type: 'STRING' },
+                multiLocationImpact: { type: 'STRING' },
+              },
+              required: ['clusterTitle', 'relatedIssueCodes', 'affectedPlatforms', 'rootCauseAnalysis', 'multiLocationImpact'],
+            },
+          },
+          quickestCodingChanges: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                priorityRank: { type: 'INTEGER' },
+                changeTitle: { type: 'STRING' },
+                speedCategory: { type: 'STRING' },
+                resolvesIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+                technicalHypothesis: { type: 'STRING' },
+                recommendedCodeChange: { type: 'STRING' },
+              },
+              required: ['priorityRank', 'changeTitle', 'speedCategory', 'resolvesIssueCodes', 'technicalHypothesis', 'recommendedCodeChange'],
+            },
+          },
+          coreUiMethodology: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                principleTitle: { type: 'STRING' },
+                targetWorkflow: { type: 'STRING' },
+                currentPainPoint: { type: 'STRING' },
+                recommendedMethodology: { type: 'STRING' },
+              },
+              required: ['principleTitle', 'targetWorkflow', 'currentPainPoint', 'recommendedMethodology'],
+            },
+          },
+        },
+        required: ['executiveSummary', 'prestonOperationalImpact', 'causalLinks', 'quickestCodingChanges', 'coreUiMethodology'],
+      },
+    },
+  });
+
+  for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bearerToken}`, 'Content-Type': 'application/json' },
+        body,
+      }
+    );
+    if (res.status === 404) continue;
+    if (res.ok) {
+      const data = await res.json();
+      const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const parsed = JSON.parse(rawJson);
+      return {
+        generatedAt: new Date().toISOString(),
+        analyzedIssueCount: scopedIssues.length,
+        platformScope,
+        ...parsed,
+      };
+    }
+    const errJson = await res.json().catch(() => ({}));
+    throw new Error(errJson?.error?.message || `Gemini HTTP ${res.status}`);
+  }
+  return buildPrestonFallbackInsights(scopedIssues, platformScope);
+}
+
+    // 7c. Page 3: Generate Gemini Causal Links, Fastest Coding Fixes & Core UI Methodology
+    if (req.method === 'POST' && pathname === '/api/issues/insights') {
+      const body = await readJsonBody(req);
+      const platformScope = String(body.platformScope || 'All Platforms');
+      const includeResolved = Boolean(body.includeResolved);
+      const all = listAllIssues();
+      const scoped = all.filter((iss) => {
+        if (!includeResolved && iss.status === 'Resolved') return false;
+        if (platformScope === 'Website' && iss.platform !== 'Website') return false;
+        if (platformScope === 'Mobile App' && iss.platform !== 'Mobile App') return false;
+        return true;
+      });
+      if (!scoped.length) {
+        sendJson(res, 400, {
+          ok: false,
+          error: `No matching CDK issues found for ${platformScope}. Log an issue first or broaden your filter.`,
+        });
+        return;
+      }
+      const geminiBearer = String(body.geminiAccessToken || bearer || '').trim();
+      const report = await generateGeminiInsightsWithBearer(scoped, platformScope, geminiBearer);
+      sendJson(res, 200, { ok: true, report, latestInsights: report });
+      return;
+    }
+
     // 7. Create New Issue + Upload Files + Sync Drive DB & Google Spreadsheet
     if (req.method === 'POST' && pathname === '/api/issues') {
       const body = await readJsonBody(req);
