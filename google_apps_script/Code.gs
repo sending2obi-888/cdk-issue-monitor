@@ -397,6 +397,57 @@ function scrubSequentialNumberPrefix_(input) {
   return s.trim();
 }
 
+function invokeGeminiJsonGas_(oauthToken, bodyObj) {
+  if (bodyObj.generationConfig && bodyObj.generationConfig.temperature !== undefined) {
+    delete bodyObj.generationConfig.temperature;
+  }
+  var models = [
+    'gemini-flash-latest',
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash-lite',
+    'gemini-4-hydrogen',
+    'gemini-2.5-flash'
+  ];
+  var lastCode = 0;
+  var lastText = '';
+  for (var i = 0; i < models.length; i++) {
+    var resp = UrlFetchApp.fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + models[i] + ':generateContent',
+      {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + oauthToken },
+        payload: JSON.stringify(bodyObj),
+        muteHttpExceptions: true
+      }
+    );
+    lastCode = resp.getResponseCode();
+    lastText = resp.getContentText();
+    if (lastCode === 404 || lastCode === 400) continue;
+    if (lastCode >= 200 && lastCode < 300) {
+      var decoded = JSON.parse(lastText);
+      var parts = (((decoded.candidates || [])[0] || {}).content || {}).parts || [];
+      var chosen = '';
+      for (var j = parts.length - 1; j >= 0; j--) {
+        if (parts[j] && parts[j].thought !== true && parts[j].text) {
+          chosen = String(parts[j].text).trim();
+          break;
+        }
+      }
+      if (!chosen && parts.length) chosen = String(parts[parts.length - 1].text || '{}').trim();
+      chosen = chosen.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+      var fb = chosen.indexOf('{');
+      var lb = chosen.lastIndexOf('}');
+      if (fb >= 0 && lb > fb) chosen = chosen.slice(fb, lb + 1);
+      return JSON.parse(chosen || '{}');
+    }
+    throw new Error('Gemini API error (' + lastCode + '): ' + lastText);
+  }
+  throw new Error('Gemini API error (' + lastCode + '): ' + lastText);
+}
+
 function gasParseMultiIssues(rawText, defaultPlatform) {
   var cleaned = String(rawText || '').trim();
   if (!cleaned) throw new Error('Please describe one or more issues to parse.');
@@ -415,7 +466,6 @@ function gasParseMultiIssues(rawText, defaultPlatform) {
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: 'user', parts: [{ text: cleaned }] }],
     generationConfig: {
-      temperature: 0.1,
       responseMimeType: 'application/json',
       responseSchema: {
         type: 'OBJECT',
@@ -438,24 +488,7 @@ function gasParseMultiIssues(rawText, defaultPlatform) {
     }
   };
 
-  var resp = UrlFetchApp.fetch(
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-    {
-      method: 'post',
-      contentType: 'application/json',
-      headers: { Authorization: 'Bearer ' + oauthToken },
-      payload: JSON.stringify(bodyObj),
-      muteHttpExceptions: true
-    }
-  );
-
-  if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) {
-    throw new Error('Gemini API error (' + resp.getResponseCode() + '): ' + resp.getContentText());
-  }
-
-  var decoded = JSON.parse(resp.getContentText());
-  var rawJson = decoded.candidates[0].content.parts[0].text || '{}';
-  var parsed = JSON.parse(rawJson);
+  var parsed = invokeGeminiJsonGas_(oauthToken, bodyObj);
   var tickets = (parsed.tickets || [])
     .map(function (t) {
       return {
@@ -571,7 +604,6 @@ function gasGenerateGeminiInsights(payload) {
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: 'user', parts: [{ text: 'Analyze these ' + scoped.length + ' CDK CRM issues (' + platformScope + ') across Preston Automotive Group:\n\n' + serialized }] }],
     generationConfig: {
-      temperature: 0.2,
       responseMimeType: 'application/json',
       responseSchema: {
         type: 'OBJECT',
@@ -626,24 +658,7 @@ function gasGenerateGeminiInsights(payload) {
     }
   };
 
-  var resp = UrlFetchApp.fetch(
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-    {
-      method: 'post',
-      contentType: 'application/json',
-      headers: { Authorization: 'Bearer ' + oauthToken },
-      payload: JSON.stringify(bodyObj),
-      muteHttpExceptions: true
-    }
-  );
-
-  if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) {
-    throw new Error('Gemini API error (' + resp.getResponseCode() + '): ' + resp.getContentText());
-  }
-
-  var decoded = JSON.parse(resp.getContentText());
-  var rawJson = decoded.candidates[0].content.parts[0].text || '{}';
-  var parsed = JSON.parse(rawJson);
+  var parsed = invokeGeminiJsonGas_(oauthToken, bodyObj);
   parsed.generatedAt = new Date().toISOString();
   parsed.analyzedIssueCount = scoped.length;
   parsed.platformScope = platformScope;

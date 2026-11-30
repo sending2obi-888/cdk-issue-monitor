@@ -1473,68 +1473,185 @@ class CdkSyncService extends ChangeNotifier {
     );
   }
 
-  Future<List<ParsedTicketDraft>> _callGeminiGenerateContent({
-    required String rawText,
-    required String defaultPlatform,
+  String _cachedWorkingGeminiModel = '';
+
+  static const List<String> _preferredGeminiModels = <String>[
+    'gemini-flash-latest',
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash-lite',
+    'gemini-4-hydrogen',
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash',
+  ];
+
+  bool _isEligibleGeminiTextModel(String id) {
+    final lower = id.toLowerCase();
+    if (!lower.startsWith('gemini-')) return false;
+    const excluded = <String>[
+      'embedding',
+      'tts',
+      'image',
+      'imagen',
+      'veo',
+      'live',
+      'audio',
+      'aqa',
+      'robotics',
+      'computer-use',
+      ' omni',
+      'omni-',
+    ];
+    for (final ex in excluded) {
+      if (lower.contains(ex)) return false;
+    }
+    return true;
+  }
+
+  Future<List<String>> _resolveGeminiCandidateModels(String bearerToken) async {
+    final ordered = <String>[];
+    void addUnique(String m) {
+      final clean = m.trim().replaceFirst(RegExp(r'^models/'), '');
+      if (clean.isNotEmpty && !ordered.contains(clean)) {
+        ordered.add(clean);
+      }
+    }
+
+    if (_cachedWorkingGeminiModel.isNotEmpty) {
+      addUnique(_cachedWorkingGeminiModel);
+    }
+
+    // Query live models enabled on the user's Google Cloud project via v1beta/models
+    try {
+      final listRes = await http
+          .get(
+            Uri.parse(
+                'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100'),
+            headers: {'Authorization': 'Bearer $bearerToken'},
+          )
+          .timeout(const Duration(seconds: 12));
+      if (listRes.statusCode == 200) {
+        final data = jsonDecode(listRes.body) as Map<String, dynamic>;
+        final rawModels = (data['models'] as List?) ?? const [];
+        final available = <String>[];
+        for (final item in rawModels) {
+          if (item is! Map) continue;
+          final methods =
+              ((item['supportedGenerationMethods'] as List?) ?? const [])
+                  .map((e) => e.toString())
+                  .toList();
+          if (!methods.contains('generateContent')) continue;
+          final id = (item['name'] ?? '')
+              .toString()
+              .replaceFirst(RegExp(r'^models/'), '');
+          if (_isEligibleGeminiTextModel(id)) {
+            available.add(id);
+          }
+        }
+        // First add preferred models that are confirmed available in this project
+        for (final pref in _preferredGeminiModels) {
+          if (available.contains(pref)) addUnique(pref);
+        }
+        // Next add any other available flash / lite / hydrogen / pro text models
+        final remaining = available.where((m) => !ordered.contains(m)).toList()
+          ..sort((a, b) {
+            int score(String s) {
+              if (s.contains('flash-latest')) return 0;
+              if (s.contains('3.8-flash')) return 1;
+              if (s.contains('3.6-flash')) return 2;
+              if (s.contains('3.5-flash')) return 3;
+              if (s.contains('flash')) return 4;
+              if (s.contains('hydrogen')) return 5;
+              return 6;
+            }
+            return score(a).compareTo(score(b));
+          });
+        for (final rem in remaining) {
+          addUnique(rem);
+        }
+      }
+    } catch (_) {}
+
+    for (final pref in _preferredGeminiModels) {
+      addUnique(pref);
+    }
+    return ordered;
+  }
+
+  Map<String, dynamic> _extractGeminiJsonMap(Map<String, dynamic> decoded) {
+    final candidates = (decoded['candidates'] as List?) ?? const [];
+    if (candidates.isEmpty) {
+      throw Exception('Gemini returned no candidates.');
+    }
+    final parts =
+        (candidates.first['content']?['parts'] as List?) ?? const [];
+    if (parts.isEmpty) {
+      throw Exception('Gemini returned an empty response.');
+    }
+
+    // Iterate in reverse so Gemini 3.x/4.x thinking parts ("thought": true) are skipped
+    String chosenText = '';
+    for (final p in parts.reversed) {
+      if (p is! Map) continue;
+      if (p['thought'] == true) continue;
+      final t = (p['text'] ?? '').toString().trim();
+      if (t.isNotEmpty) {
+        chosenText = t;
+        break;
+      }
+    }
+    if (chosenText.isEmpty) {
+      chosenText = (parts.last['text'] ?? '{}').toString().trim();
+    }
+
+    // Strip optional markdown code fences if present
+    var cleaned = chosenText
+        .replaceFirst(RegExp(r'^```(?:json)?\s*', caseSensitive: false), '')
+        .replaceFirst(RegExp(r'\s*```$'), '')
+        .trim();
+    final firstBrace = cleaned.indexOf('{');
+    final lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      cleaned = cleaned.substring(firstBrace, lastBrace + 1);
+    }
+    return Map<String, dynamic>.from(jsonDecode(cleaned) as Map);
+  }
+
+  Future<Map<String, dynamic>> _invokeGeminiStructuredJson({
+    required String systemPrompt,
+    required String userPrompt,
+    required Map<String, dynamic> responseSchema,
+    required Duration timeout,
     required bool allowTokenRefreshRetry,
   }) async {
-    final systemPrompt = '''
-You are an expert CDK dealership software issue triage parser.
-Split the user's input into separate, distinct issue tickets.
-Rules:
-1. Whether the user provides a paragraph describing multiple issues, bullet points, or sequentially numbered issues (such as "1. ... 2. ...", "1) ... 2) ...", "(1) ... (2) ...", "#1: ... #2: ...", or "Issue 1 - ..."), extract each distinct issue into its own separate ticket.
-2. CRITICAL: Completely scrub and remove all sequential numbering, list markers, bullet characters, or issue-index labels (e.g., "1.", "2)", "#3:", "Issue 4 -") from the start of every ticket description. Preserve numbers that are genuinely part of the technical issue itself (such as HTTP 404, 2026 model year, or "30 seconds").
-3. Keep each ticket description clear, complete, and self-contained.
-4. Set "platform" to "Mobile App" if that specific issue explicitly mentions the mobile app/phone/iOS/Android app, "Website" if it explicitly mentions the website/browser/portal, or "$defaultPlatform" when not explicitly stated.
-5. Extract any URL specifically tied to an issue into "evidenceLink", or "" if none.
-''';
-
-    final requestBody = jsonEncode({
-      'systemInstruction': {
-        'parts': [
-          {'text': systemPrompt}
-        ]
-      },
-      'contents': [
-        {
-          'role': 'user',
-          'parts': [
-            {'text': rawText}
-          ]
-        }
-      ],
-      'generationConfig': {
-        'temperature': 0.1,
-        'responseMimeType': 'application/json',
-        'responseSchema': {
-          'type': 'OBJECT',
-          'properties': {
-            'tickets': {
-              'type': 'ARRAY',
-              'items': {
-                'type': 'OBJECT',
-                'properties': {
-                  'description': {'type': 'STRING'},
-                  'platform': {
-                    'type': 'STRING',
-                    'enum': ['Website', 'Mobile App']
-                  },
-                  'evidenceLink': {'type': 'STRING'},
-                },
-                'required': ['description', 'platform'],
-              },
-            },
-          },
-          'required': ['tickets'],
-        },
-      },
-    });
-
-    final modelsToTry = <String>['gemini-2.5-flash', 'gemini-2.0-flash'];
+    final modelsToTry = await _resolveGeminiCandidateModels(_geminiAccessToken);
     http.Response? lastRes;
 
+    Map<String, dynamic> buildPayload({required bool includeSchema}) {
+      return <String, dynamic>{
+        'systemInstruction': {
+          'parts': [
+            {'text': systemPrompt}
+          ]
+        },
+        'contents': [
+          {
+            'role': 'user',
+            'parts': [
+              {'text': userPrompt}
+            ]
+          }
+        ],
+        'generationConfig': {
+          'responseMimeType': 'application/json',
+          if (includeSchema) 'responseSchema': responseSchema,
+        },
+      };
+    }
+
     for (final model in modelsToTry) {
-      final res = await http
+      var res = await http
           .post(
             Uri.parse(
                 'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
@@ -1542,9 +1659,9 @@ Rules:
               'Authorization': 'Bearer $_geminiAccessToken',
               'Content-Type': 'application/json',
             },
-            body: requestBody,
+            body: jsonEncode(buildPayload(includeSchema: true)),
           )
-          .timeout(const Duration(seconds: 35));
+          .timeout(timeout);
 
       lastRes = res;
 
@@ -1552,56 +1669,49 @@ Rules:
         final refreshed =
             await requestGeminiPermission(invalidateToken: _geminiAccessToken);
         if (refreshed && _geminiAccessToken.isNotEmpty) {
-          return _callGeminiGenerateContent(
-            rawText: rawText,
-            defaultPlatform: defaultPlatform,
+          return _invokeGeminiStructuredJson(
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt,
+            responseSchema: responseSchema,
+            timeout: timeout,
             allowTokenRefreshRetry: false,
           );
         }
       }
 
-      if (res.statusCode == 404) {
-        continue; // Try fallback model name
+      // Some preview/lite models reject complex responseSchema with 400; retry with JSON mimeType only
+      if (res.statusCode == 400) {
+        final retryRes = await http
+            .post(
+              Uri.parse(
+                  'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
+              headers: {
+                'Authorization': 'Bearer $_geminiAccessToken',
+                'Content-Type': 'application/json',
+              },
+              body: jsonEncode(buildPayload(includeSchema: false)),
+            )
+            .timeout(timeout);
+        if (retryRes.statusCode >= 200 && retryRes.statusCode < 300) {
+          res = retryRes;
+          lastRes = retryRes;
+        }
+      }
+
+      // Skip retired, restricted, or unavailable models (404 / 400 unsupported model)
+      if (res.statusCode == 404 || res.statusCode == 400) {
+        if (_cachedWorkingGeminiModel == model) {
+          _cachedWorkingGeminiModel = '';
+        }
+        continue;
       }
 
       if (res.statusCode >= 200 && res.statusCode < 300) {
+        _cachedWorkingGeminiModel = model;
         final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-        final candidates = (decoded['candidates'] as List?) ?? const [];
-        if (candidates.isEmpty) {
-          throw Exception('Gemini returned no parsed candidates.');
-        }
-        final parts =
-            (candidates.first['content']?['parts'] as List?) ?? const [];
-        final rawJsonText =
-            parts.isEmpty ? '{}' : (parts.first['text'] ?? '{}').toString();
-        final parsedObj = jsonDecode(rawJsonText) as Map<String, dynamic>;
-        final rawTickets = (parsedObj['tickets'] as List?) ?? const [];
-
-        final drafts = <ParsedTicketDraft>[];
-        for (final item in rawTickets) {
-          if (item is! Map) continue;
-          final scrubbedDesc =
-              scrubSequentialNumberPrefix((item['description'] ?? '').toString());
-          if (scrubbedDesc.isEmpty) continue;
-          final platRaw = (item['platform'] ?? defaultPlatform).toString();
-          final plat = platRaw == 'Mobile App' ? 'Mobile App' : (platRaw == 'Website' ? 'Website' : defaultPlatform);
-          final link = (item['evidenceLink'] ?? '').toString().trim();
-          drafts.add(
-            ParsedTicketDraft(
-              description: scrubbedDesc,
-              platform: plat,
-              evidenceLink: link,
-            ),
-          );
-        }
-
-        if (drafts.isEmpty) {
-          throw Exception('No valid issues could be extracted from the text.');
-        }
-        return drafts;
+        return _extractGeminiJsonMap(decoded);
       }
 
-      // Surface actionable GCP API enablement hint on 403 SERVICE_DISABLED
       String apiMsg = 'Gemini HTTP ${res.statusCode}';
       try {
         final errBody = jsonDecode(res.body) as Map<String, dynamic>;
@@ -1620,8 +1730,88 @@ Rules:
       throw Exception(apiMsg);
     }
 
-    throw Exception(
-        'Unable to reach Google Gemini (${lastRes?.statusCode ?? 'no response'}).');
+    String detail = '${lastRes?.statusCode ?? 'no response'}';
+    try {
+      if (lastRes != null && lastRes.body.isNotEmpty) {
+        final errBody = jsonDecode(lastRes.body) as Map<String, dynamic>;
+        final msg = (errBody['error']?['message'] ?? '').toString();
+        if (msg.isNotEmpty) detail = '$detail — $msg';
+      }
+    } catch (_) {}
+    throw Exception('Unable to reach Google Gemini ($detail).');
+  }
+
+  Future<List<ParsedTicketDraft>> _callGeminiGenerateContent({
+    required String rawText,
+    required String defaultPlatform,
+    required bool allowTokenRefreshRetry,
+  }) async {
+    final systemPrompt = '''
+You are an expert CDK dealership software issue triage parser.
+Split the user's input into separate, distinct issue tickets and return JSON {"tickets": [{"description": "...", "platform": "Website|Mobile App", "evidenceLink": ""}]}.
+Rules:
+1. Whether the user provides a paragraph describing multiple issues, bullet points, or sequentially numbered issues (such as "1. ... 2. ...", "1) ... 2) ...", "(1) ... (2) ...", "#1: ... #2: ...", or "Issue 1 - ..."), extract each distinct issue into its own separate ticket.
+2. CRITICAL: Completely scrub and remove all sequential numbering, list markers, bullet characters, or issue-index labels (e.g., "1.", "2)", "#3:", "Issue 4 -") from the start of every ticket description. Preserve numbers that are genuinely part of the technical issue itself (such as HTTP 404, 2026 model year, or "30 seconds").
+3. Keep each ticket description clear, complete, and self-contained.
+4. Set "platform" to "Mobile App" if that specific issue explicitly mentions the mobile app/phone/iOS/Android app, "Website" if it explicitly mentions the website/browser/portal, or "$defaultPlatform" when not explicitly stated.
+5. Extract any URL specifically tied to an issue into "evidenceLink", or "" if none.
+''';
+
+    final responseSchema = <String, dynamic>{
+      'type': 'OBJECT',
+      'properties': {
+        'tickets': {
+          'type': 'ARRAY',
+          'items': {
+            'type': 'OBJECT',
+            'properties': {
+              'description': {'type': 'STRING'},
+              'platform': {
+                'type': 'STRING',
+                'enum': ['Website', 'Mobile App']
+              },
+              'evidenceLink': {'type': 'STRING'},
+            },
+            'required': ['description', 'platform'],
+          },
+        },
+      },
+      'required': ['tickets'],
+    };
+
+    final parsedObj = await _invokeGeminiStructuredJson(
+      systemPrompt: systemPrompt,
+      userPrompt: rawText,
+      responseSchema: responseSchema,
+      timeout: const Duration(seconds: 40),
+      allowTokenRefreshRetry: allowTokenRefreshRetry,
+    );
+
+    final rawTickets = (parsedObj['tickets'] as List?) ?? const [];
+    final drafts = <ParsedTicketDraft>[];
+    for (final item in rawTickets) {
+      if (item is! Map) continue;
+      final scrubbedDesc =
+          scrubSequentialNumberPrefix((item['description'] ?? '').toString());
+      if (scrubbedDesc.isEmpty) continue;
+      final platRaw = (item['platform'] ?? defaultPlatform).toString();
+      final plat = platRaw == 'Mobile App'
+          ? 'Mobile App'
+          : (platRaw == 'Website' ? 'Website' : defaultPlatform);
+      final link = (item['evidenceLink'] ?? '').toString().trim();
+      drafts.add(
+        ParsedTicketDraft(
+          description: scrubbedDesc,
+          platform: plat,
+          evidenceLink: link,
+        ),
+      );
+    }
+
+    if (drafts.isEmpty) {
+      throw Exception('No valid issues could be extracted from the text.');
+    }
+    return drafts;
   }
 
   /// Creates multiple separate tickets atomically in Google Drive & Google Sheets.
@@ -1839,176 +2029,99 @@ Analyze these ${scopedIssues.length} CDK CRM issues (Scope: $platformScope) repo
 $serializedIssues
 ''';
 
-    final requestBody = jsonEncode({
-      'systemInstruction': {
-        'parts': [
-          {'text': systemPrompt}
-        ]
-      },
-      'contents': [
-        {
-          'role': 'user',
-          'parts': [
-            {'text': userPrompt}
-          ]
-        }
-      ],
-      'generationConfig': {
-        'temperature': 0.2,
-        'responseMimeType': 'application/json',
-        'responseSchema': {
-          'type': 'OBJECT',
-          'properties': {
-            'executiveSummary': {'type': 'STRING'},
-            'prestonOperationalImpact': {'type': 'STRING'},
-            'causalLinks': {
-              'type': 'ARRAY',
-              'items': {
-                'type': 'OBJECT',
-                'properties': {
-                  'clusterTitle': {'type': 'STRING'},
-                  'relatedIssueCodes': {
-                    'type': 'ARRAY',
-                    'items': {'type': 'STRING'}
-                  },
-                  'affectedPlatforms': {'type': 'STRING'},
-                  'rootCauseAnalysis': {'type': 'STRING'},
-                  'multiLocationImpact': {'type': 'STRING'},
-                },
-                'required': [
-                  'clusterTitle',
-                  'relatedIssueCodes',
-                  'affectedPlatforms',
-                  'rootCauseAnalysis',
-                  'multiLocationImpact',
-                ],
+    final responseSchema = <String, dynamic>{
+      'type': 'OBJECT',
+      'properties': {
+        'executiveSummary': {'type': 'STRING'},
+        'prestonOperationalImpact': {'type': 'STRING'},
+        'causalLinks': {
+          'type': 'ARRAY',
+          'items': {
+            'type': 'OBJECT',
+            'properties': {
+              'clusterTitle': {'type': 'STRING'},
+              'relatedIssueCodes': {
+                'type': 'ARRAY',
+                'items': {'type': 'STRING'}
               },
+              'affectedPlatforms': {'type': 'STRING'},
+              'rootCauseAnalysis': {'type': 'STRING'},
+              'multiLocationImpact': {'type': 'STRING'},
             },
-            'quickestCodingChanges': {
-              'type': 'ARRAY',
-              'items': {
-                'type': 'OBJECT',
-                'properties': {
-                  'priorityRank': {'type': 'INTEGER'},
-                  'changeTitle': {'type': 'STRING'},
-                  'speedCategory': {'type': 'STRING'},
-                  'resolvesIssueCodes': {
-                    'type': 'ARRAY',
-                    'items': {'type': 'STRING'}
-                  },
-                  'technicalHypothesis': {'type': 'STRING'},
-                  'recommendedCodeChange': {'type': 'STRING'},
-                },
-                'required': [
-                  'priorityRank',
-                  'changeTitle',
-                  'speedCategory',
-                  'resolvesIssueCodes',
-                  'technicalHypothesis',
-                  'recommendedCodeChange',
-                ],
-              },
-            },
-            'coreUiMethodology': {
-              'type': 'ARRAY',
-              'items': {
-                'type': 'OBJECT',
-                'properties': {
-                  'principleTitle': {'type': 'STRING'},
-                  'targetWorkflow': {'type': 'STRING'},
-                  'currentPainPoint': {'type': 'STRING'},
-                  'recommendedMethodology': {'type': 'STRING'},
-                },
-                'required': [
-                  'principleTitle',
-                  'targetWorkflow',
-                  'currentPainPoint',
-                  'recommendedMethodology',
-                ],
-              },
-            },
+            'required': [
+              'clusterTitle',
+              'relatedIssueCodes',
+              'affectedPlatforms',
+              'rootCauseAnalysis',
+              'multiLocationImpact',
+            ],
           },
-          'required': [
-            'executiveSummary',
-            'prestonOperationalImpact',
-            'causalLinks',
-            'quickestCodingChanges',
-            'coreUiMethodology',
-          ],
+        },
+        'quickestCodingChanges': {
+          'type': 'ARRAY',
+          'items': {
+            'type': 'OBJECT',
+            'properties': {
+              'priorityRank': {'type': 'INTEGER'},
+              'changeTitle': {'type': 'STRING'},
+              'speedCategory': {'type': 'STRING'},
+              'resolvesIssueCodes': {
+                'type': 'ARRAY',
+                'items': {'type': 'STRING'}
+              },
+              'technicalHypothesis': {'type': 'STRING'},
+              'recommendedCodeChange': {'type': 'STRING'},
+            },
+            'required': [
+              'priorityRank',
+              'changeTitle',
+              'speedCategory',
+              'resolvesIssueCodes',
+              'technicalHypothesis',
+              'recommendedCodeChange',
+            ],
+          },
+        },
+        'coreUiMethodology': {
+          'type': 'ARRAY',
+          'items': {
+            'type': 'OBJECT',
+            'properties': {
+              'principleTitle': {'type': 'STRING'},
+              'targetWorkflow': {'type': 'STRING'},
+              'currentPainPoint': {'type': 'STRING'},
+              'recommendedMethodology': {'type': 'STRING'},
+            },
+            'required': [
+              'principleTitle',
+              'targetWorkflow',
+              'currentPainPoint',
+              'recommendedMethodology',
+            ],
+          },
         },
       },
-    });
+      'required': [
+        'executiveSummary',
+        'prestonOperationalImpact',
+        'causalLinks',
+        'quickestCodingChanges',
+        'coreUiMethodology',
+      ],
+    };
 
-    final modelsToTry = <String>['gemini-2.5-flash', 'gemini-2.0-flash'];
-    http.Response? lastRes;
+    final parsedObj = await _invokeGeminiStructuredJson(
+      systemPrompt:
+          '$systemPrompt\nReturn valid JSON with keys: executiveSummary, prestonOperationalImpact, causalLinks, quickestCodingChanges, coreUiMethodology.',
+      userPrompt: userPrompt,
+      responseSchema: responseSchema,
+      timeout: const Duration(seconds: 60),
+      allowTokenRefreshRetry: allowTokenRefreshRetry,
+    );
 
-    for (final model in modelsToTry) {
-      final res = await http
-          .post(
-            Uri.parse(
-                'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
-            headers: {
-              'Authorization': 'Bearer $_geminiAccessToken',
-              'Content-Type': 'application/json',
-            },
-            body: requestBody,
-          )
-          .timeout(const Duration(seconds: 55));
-
-      lastRes = res;
-
-      if (res.statusCode == 401 && allowTokenRefreshRetry) {
-        final refreshed =
-            await requestGeminiPermission(invalidateToken: _geminiAccessToken);
-        if (refreshed && _geminiAccessToken.isNotEmpty) {
-          return _callGeminiInsightsApi(
-            scopedIssues: scopedIssues,
-            platformScope: platformScope,
-            allowTokenRefreshRetry: false,
-          );
-        }
-      }
-
-      if (res.statusCode == 404) {
-        continue;
-      }
-
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-        final candidates = (decoded['candidates'] as List?) ?? const [];
-        if (candidates.isEmpty) {
-          throw Exception('Gemini returned no diagnostic insights.');
-        }
-        final parts =
-            (candidates.first['content']?['parts'] as List?) ?? const [];
-        final rawJsonText =
-            parts.isEmpty ? '{}' : (parts.first['text'] ?? '{}').toString();
-        final parsedObj = jsonDecode(rawJsonText) as Map<String, dynamic>;
-        parsedObj['generatedAt'] = DateTime.now().toUtc().toIso8601String();
-        parsedObj['analyzedIssueCount'] = scopedIssues.length;
-        parsedObj['platformScope'] = platformScope;
-        return CdkGeminiInsightsReport.fromJson(parsedObj);
-      }
-
-      String apiMsg = 'Gemini HTTP ${res.statusCode}';
-      try {
-        final errBody = jsonDecode(res.body) as Map<String, dynamic>;
-        final msg = (errBody['error']?['message'] ?? '').toString();
-        if (msg.isNotEmpty) apiMsg = msg;
-      } catch (_) {}
-
-      if (res.statusCode == 403 &&
-          (apiMsg.contains('Generative Language API') ||
-              apiMsg.contains('has not been used') ||
-              apiMsg.contains('SERVICE_DISABLED'))) {
-        throw Exception(
-          'Enable the "Generative Language API" in your Google Cloud Console project (APIs & Services → Library → Generative Language API), then try again.',
-        );
-      }
-      throw Exception(apiMsg);
-    }
-
-    throw Exception(
-        'Unable to reach Google Gemini (${lastRes?.statusCode ?? 'no response'}).');
+    parsedObj['generatedAt'] = DateTime.now().toUtc().toIso8601String();
+    parsedObj['analyzedIssueCount'] = scopedIssues.length;
+    parsedObj['platformScope'] = platformScope;
+    return CdkGeminiInsightsReport.fromJson(parsedObj);
   }
 }

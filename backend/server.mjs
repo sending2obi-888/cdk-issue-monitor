@@ -351,47 +351,100 @@ function deterministicSplitIssues(rawText = '', defaultPlatform = 'Website') {
   });
 }
 
-async function parseIssuesWithGeminiBearer(rawText, defaultPlatform, bearerToken) {
-  if (!bearerToken) {
-    return deterministicSplitIssues(rawText, defaultPlatform);
-  }
-  const defPlat = defaultPlatform === 'Mobile App' ? 'Mobile App' : 'Website';
-  const systemPrompt = `You are an expert CDK dealership software issue triage parser.
-Split the user's input into separate, distinct issue tickets.
-1. Extract each distinct issue from paragraphs, bullet points, or sequentially numbered lists ("1. ... 2. ...", "1) ... 2) ...", "(1) ...", "#1: ...", "Issue 1 - ...").
-2. CRITICAL: Completely scrub all leading sequential numbers, bullets, and issue-index labels from every ticket description while preserving genuine technical numbers (like 404 or 2026).
-3. Set platform to "Mobile App" or "Website" (default "${defPlat}").
-4. Extract any URL tied to an issue into evidenceLink, or "".`;
+let cachedWorkingGeminiModelServer = '';
+const PREFERRED_GEMINI_MODELS_SERVER = [
+  'gemini-flash-latest',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
+];
 
-  const body = JSON.stringify({
-    systemInstruction: { parts: [{ text: systemPrompt }] },
-    contents: [{ role: 'user', parts: [{ text: rawText }] }],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: 'OBJECT',
-        properties: {
-          tickets: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                description: { type: 'STRING' },
-                platform: { type: 'STRING', enum: ['Website', 'Mobile App'] },
-                evidenceLink: { type: 'STRING' },
-              },
-              required: ['description', 'platform'],
-            },
-          },
-        },
-        required: ['tickets'],
-      },
-    },
-  });
-
-  for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+async function resolveGeminiModelsServer(bearerToken) {
+  const ordered = [];
+  const addUnique = (m) => {
+    const clean = String(m || '')
+      .trim()
+      .replace(/^models\//, '');
+    if (clean && !ordered.includes(clean)) ordered.push(clean);
+  };
+  if (cachedWorkingGeminiModelServer) addUnique(cachedWorkingGeminiModelServer);
+  try {
     const res = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+      { headers: { Authorization: `Bearer ${bearerToken}` } }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const available = (data.models || [])
+        .filter((m) =>
+          (m.supportedGenerationMethods || []).includes('generateContent')
+        )
+        .map((m) => String(m.name || '').replace(/^models\//, ''))
+        .filter(
+          (id) =>
+            id.startsWith('gemini-') &&
+            !/(embedding|tts|image|imagen|veo|live|audio|aqa|robotics|computer-use|omni)/i.test(
+              id
+            )
+        );
+      for (const pref of PREFERRED_GEMINI_MODELS_SERVER) {
+        if (available.includes(pref)) addUnique(pref);
+      }
+      for (const rem of available) addUnique(rem);
+    }
+  } catch {}
+  for (const pref of PREFERRED_GEMINI_MODELS_SERVER) addUnique(pref);
+  return ordered;
+}
+
+function extractGeminiJsonServer(data) {
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  let chosen = '';
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    if (!p || p.thought === true) continue;
+    const t = String(p.text || '').trim();
+    if (t) {
+      chosen = t;
+      break;
+    }
+  }
+  if (!chosen && parts.length) {
+    chosen = String(parts[parts.length - 1]?.text || '{}').trim();
+  }
+  let cleaned = chosen
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  const fb = cleaned.indexOf('{');
+  const lb = cleaned.lastIndexOf('}');
+  if (fb >= 0 && lb > fb) cleaned = cleaned.slice(fb, lb + 1);
+  return JSON.parse(cleaned || '{}');
+}
+
+async function invokeGeminiJsonServer({
+  systemPrompt,
+  userPrompt,
+  responseSchema,
+  bearerToken,
+}) {
+  const models = await resolveGeminiModelsServer(bearerToken);
+  let lastErr = '';
+  for (const model of models) {
+    const mkBody = (includeSchema) =>
+      JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          ...(includeSchema && responseSchema ? { responseSchema } : {}),
+        },
+      });
+    let res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
       {
         method: 'POST',
@@ -399,34 +452,93 @@ Split the user's input into separate, distinct issue tickets.
           Authorization: `Bearer ${bearerToken}`,
           'Content-Type': 'application/json',
         },
-        body,
+        body: mkBody(true),
       }
     );
-    if (res.status === 404) continue;
+    if (res.status === 400) {
+      const retry = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${bearerToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: mkBody(false),
+        }
+      );
+      if (retry.ok) res = retry;
+    }
+    if (res.status === 404 || res.status === 400) {
+      if (cachedWorkingGeminiModelServer === model) {
+        cachedWorkingGeminiModelServer = '';
+      }
+      continue;
+    }
     if (res.ok) {
+      cachedWorkingGeminiModelServer = model;
       const data = await res.json();
-      const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      const parsed = JSON.parse(rawJson);
-      const tickets = (parsed.tickets || [])
-        .map((t) => ({
-          description: scrubSequentialNumberPrefix(t.description),
-          platform:
-            t.platform === 'Mobile App'
-              ? 'Mobile App'
-              : t.platform === 'Website'
-                ? 'Website'
-                : defPlat,
-          evidenceLink: String(t.evidenceLink || '').trim(),
-        }))
-        .filter((t) => t.description.length > 0);
-      if (tickets.length > 0) return tickets;
+      return extractGeminiJsonServer(data);
     }
     const errJson = await res.json().catch(() => ({}));
-    throw new Error(
-      errJson?.error?.message || `Gemini HTTP ${res.status}`
-    );
+    lastErr = errJson?.error?.message || `Gemini HTTP ${res.status}`;
+    throw new Error(lastErr);
   }
-  return deterministicSplitIssues(rawText, defaultPlatform);
+  throw new Error(lastErr || 'Unable to reach Google Gemini.');
+}
+
+async function parseIssuesWithGeminiBearer(rawText, defaultPlatform, bearerToken) {
+  if (!bearerToken) {
+    return deterministicSplitIssues(rawText, defaultPlatform);
+  }
+  const defPlat = defaultPlatform === 'Mobile App' ? 'Mobile App' : 'Website';
+  const systemPrompt = `You are an expert CDK dealership software issue triage parser.
+Split the user's input into separate, distinct issue tickets and return JSON {"tickets": [{"description": "...", "platform": "Website|Mobile App", "evidenceLink": ""}]}.
+1. Extract each distinct issue from paragraphs, bullet points, or sequentially numbered lists ("1. ... 2. ...", "1) ... 2) ...", "(1) ...", "#1: ...", "Issue 1 - ...").
+2. CRITICAL: Completely scrub all leading sequential numbers, bullets, and issue-index labels from every ticket description while preserving genuine technical numbers (like 404 or 2026).
+3. Set platform to "Mobile App" or "Website" (default "${defPlat}").
+4. Extract any URL tied to an issue into evidenceLink, or "".`;
+
+  const responseSchema = {
+    type: 'OBJECT',
+    properties: {
+      tickets: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            description: { type: 'STRING' },
+            platform: { type: 'STRING', enum: ['Website', 'Mobile App'] },
+            evidenceLink: { type: 'STRING' },
+          },
+          required: ['description', 'platform'],
+        },
+      },
+    },
+    required: ['tickets'],
+  };
+
+  const parsed = await invokeGeminiJsonServer({
+    systemPrompt,
+    userPrompt: rawText,
+    responseSchema,
+    bearerToken,
+  });
+  const tickets = (parsed.tickets || [])
+    .map((t) => ({
+      description: scrubSequentialNumberPrefix(t.description),
+      platform:
+        t.platform === 'Mobile App'
+          ? 'Mobile App'
+          : t.platform === 'Website'
+            ? 'Website'
+            : defPlat,
+      evidenceLink: String(t.evidenceLink || '').trim(),
+    }))
+    .filter((t) => t.description.length > 0);
+  return tickets.length > 0
+    ? tickets
+    : deterministicSplitIssues(rawText, defaultPlatform);
 }
 
     // 7a. Parse Multi-Issue Input via Google Gemini (using user's Gmail OAuth Bearer token)
@@ -618,7 +730,7 @@ async function generateGeminiInsightsWithBearer(scopedIssues, platformScope, bea
 CRITICAL DOMAIN CONTEXT:
 - CDK is an enterprise automotive CRM application actively used across MULTIPLE dealership locations (rooftops) in the Preston Automotive Group of Dealerships.
 - Dealership staff across Preston Automotive Group rooftops (Sales Consultants on the lot using the Mobile App, BDC Agents handling multi-store leads on the Website, and Sales Managers switching store contexts) rely on seamless Website & Mobile App sync.
-Analyze the reported CDK CRM issues and return:
+Analyze the reported CDK CRM issues and return valid JSON with keys:
 1. executiveSummary & prestonOperationalImpact
 2. causalLinks (grouping exact Issue IDs and uncovering shared root causes across Website & Mobile App)
 3. quickestCodingChanges (ranked hypotheses on coding changes that will most quickly solve the CDK app issues)
@@ -631,90 +743,69 @@ Analyze the reported CDK CRM issues and return:
     })
     .join('\n\n');
 
-  const body = JSON.stringify({
-    systemInstruction: { parts: [{ text: systemPrompt }] },
-    contents: [{ role: 'user', parts: [{ text: `Analyze these ${scopedIssues.length} CDK CRM issues (${platformScope}) across Preston Automotive Group:\n\n${serialized}` }] }],
-    generationConfig: {
-      temperature: 0.2,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: 'OBJECT',
-        properties: {
-          executiveSummary: { type: 'STRING' },
-          prestonOperationalImpact: { type: 'STRING' },
-          causalLinks: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                clusterTitle: { type: 'STRING' },
-                relatedIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
-                affectedPlatforms: { type: 'STRING' },
-                rootCauseAnalysis: { type: 'STRING' },
-                multiLocationImpact: { type: 'STRING' },
-              },
-              required: ['clusterTitle', 'relatedIssueCodes', 'affectedPlatforms', 'rootCauseAnalysis', 'multiLocationImpact'],
-            },
+  const responseSchema = {
+    type: 'OBJECT',
+    properties: {
+      executiveSummary: { type: 'STRING' },
+      prestonOperationalImpact: { type: 'STRING' },
+      causalLinks: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            clusterTitle: { type: 'STRING' },
+            relatedIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+            affectedPlatforms: { type: 'STRING' },
+            rootCauseAnalysis: { type: 'STRING' },
+            multiLocationImpact: { type: 'STRING' },
           },
-          quickestCodingChanges: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                priorityRank: { type: 'INTEGER' },
-                changeTitle: { type: 'STRING' },
-                speedCategory: { type: 'STRING' },
-                resolvesIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
-                technicalHypothesis: { type: 'STRING' },
-                recommendedCodeChange: { type: 'STRING' },
-              },
-              required: ['priorityRank', 'changeTitle', 'speedCategory', 'resolvesIssueCodes', 'technicalHypothesis', 'recommendedCodeChange'],
-            },
-          },
-          coreUiMethodology: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                principleTitle: { type: 'STRING' },
-                targetWorkflow: { type: 'STRING' },
-                currentPainPoint: { type: 'STRING' },
-                recommendedMethodology: { type: 'STRING' },
-              },
-              required: ['principleTitle', 'targetWorkflow', 'currentPainPoint', 'recommendedMethodology'],
-            },
-          },
+          required: ['clusterTitle', 'relatedIssueCodes', 'affectedPlatforms', 'rootCauseAnalysis', 'multiLocationImpact'],
         },
-        required: ['executiveSummary', 'prestonOperationalImpact', 'causalLinks', 'quickestCodingChanges', 'coreUiMethodology'],
+      },
+      quickestCodingChanges: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            priorityRank: { type: 'INTEGER' },
+            changeTitle: { type: 'STRING' },
+            speedCategory: { type: 'STRING' },
+            resolvesIssueCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+            technicalHypothesis: { type: 'STRING' },
+            recommendedCodeChange: { type: 'STRING' },
+          },
+          required: ['priorityRank', 'changeTitle', 'speedCategory', 'resolvesIssueCodes', 'technicalHypothesis', 'recommendedCodeChange'],
+        },
+      },
+      coreUiMethodology: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            principleTitle: { type: 'STRING' },
+            targetWorkflow: { type: 'STRING' },
+            currentPainPoint: { type: 'STRING' },
+            recommendedMethodology: { type: 'STRING' },
+          },
+          required: ['principleTitle', 'targetWorkflow', 'currentPainPoint', 'recommendedMethodology'],
+        },
       },
     },
-  });
+    required: ['executiveSummary', 'prestonOperationalImpact', 'causalLinks', 'quickestCodingChanges', 'coreUiMethodology'],
+  };
 
-  for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${bearerToken}`, 'Content-Type': 'application/json' },
-        body,
-      }
-    );
-    if (res.status === 404) continue;
-    if (res.ok) {
-      const data = await res.json();
-      const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      const parsed = JSON.parse(rawJson);
-      return {
-        generatedAt: new Date().toISOString(),
-        analyzedIssueCount: scopedIssues.length,
-        platformScope,
-        ...parsed,
-      };
-    }
-    const errJson = await res.json().catch(() => ({}));
-    throw new Error(errJson?.error?.message || `Gemini HTTP ${res.status}`);
-  }
-  return buildPrestonFallbackInsights(scopedIssues, platformScope);
+  const parsed = await invokeGeminiJsonServer({
+    systemPrompt,
+    userPrompt: `Analyze these ${scopedIssues.length} CDK CRM issues (${platformScope}) across Preston Automotive Group:\n\n${serialized}`,
+    responseSchema,
+    bearerToken,
+  });
+  return {
+    generatedAt: new Date().toISOString(),
+    analyzedIssueCount: scopedIssues.length,
+    platformScope,
+    ...parsed,
+  };
 }
 
     // 7c. Page 3: Generate Gemini Causal Links, Fastest Coding Fixes & Core UI Methodology
