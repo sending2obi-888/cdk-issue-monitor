@@ -290,6 +290,198 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+function scrubSequentialNumberPrefix(input = '') {
+  let s = String(input || '').trim();
+  const pattern =
+    /^(?:[-*•]\s*)?(?:(?:issue|ticket|item|bug|problem)\s*#?\s*\d+\s*[:.)\-–—]+\s*|#\s*\d+\s*[:.)\-–—]*\s*|\(\s*\d+\s*\)\s*[:.\-–—]*\s*|\[\s*\d+\s*\]\s*[:.\-–—]*\s*|\d+\s*(?:[.):\-–—]+)\s*)/i;
+  while (pattern.test(s)) {
+    s = s.replace(pattern, '').trimStart();
+  }
+  return s.trim();
+}
+
+function inferPlatformFromText(text = '', defaultPlatform = 'Website') {
+  const lower = String(text).toLowerCase();
+  if (/\b(mobile app|ios|android|iphone|ipad|phone app|push login)\b/.test(lower)) {
+    return 'Mobile App';
+  }
+  if (/\b(website|browser|chrome|safari|edge|desktop|web portal)\b/.test(lower)) {
+    return 'Website';
+  }
+  return defaultPlatform === 'Mobile App' ? 'Mobile App' : 'Website';
+}
+
+function deterministicSplitIssues(rawText = '', defaultPlatform = 'Website') {
+  const cleaned = String(rawText || '').trim();
+  if (!cleaned) return [];
+
+  // Split inline numbered sequences like "1. First issue 2. Second issue" or newline items
+  const inlineNormalized = cleaned.replace(
+    /\s+(?=(?:(?:issue|ticket|item|bug)\s*#?\s*\d+\s*[:.)\-–—]|#\d+\s*[:.)\-–—]|\(\d+\)\s+|\[\d+\]\s+|\d+\s*[.):]\s+))/gi,
+    '\n'
+  );
+
+  let segments = inlineNormalized
+    .split(/\r?\n+/)
+    .map((line) => scrubSequentialNumberPrefix(line))
+    .filter(Boolean);
+
+  if (segments.length === 1) {
+    // Also split multi-issue prose separated by "; " or transitional connectors
+    const proseParts = segments[0]
+      .split(/(?:;\s+|\.\s+(?=(?:also|additionally|secondly|thirdly|another issue|meanwhile|on the mobile app|on the website)\b))/i)
+      .map((p) => scrubSequentialNumberPrefix(p))
+      .filter(Boolean);
+    if (proseParts.length > 1) segments = proseParts;
+  }
+
+  return segments.map((desc) => {
+    const urlMatch = desc.match(/https?:\/\/[^\s)]+/i);
+    return {
+      description: desc,
+      platform: inferPlatformFromText(desc, defaultPlatform),
+      evidenceLink: urlMatch ? urlMatch[0] : '',
+    };
+  });
+}
+
+async function parseIssuesWithGeminiBearer(rawText, defaultPlatform, bearerToken) {
+  if (!bearerToken) {
+    return deterministicSplitIssues(rawText, defaultPlatform);
+  }
+  const defPlat = defaultPlatform === 'Mobile App' ? 'Mobile App' : 'Website';
+  const systemPrompt = `You are an expert CDK dealership software issue triage parser.
+Split the user's input into separate, distinct issue tickets.
+1. Extract each distinct issue from paragraphs, bullet points, or sequentially numbered lists ("1. ... 2. ...", "1) ... 2) ...", "(1) ...", "#1: ...", "Issue 1 - ...").
+2. CRITICAL: Completely scrub all leading sequential numbers, bullets, and issue-index labels from every ticket description while preserving genuine technical numbers (like 404 or 2026).
+3. Set platform to "Mobile App" or "Website" (default "${defPlat}").
+4. Extract any URL tied to an issue into evidenceLink, or "".`;
+
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: [{ text: rawText }] }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          tickets: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                description: { type: 'STRING' },
+                platform: { type: 'STRING', enum: ['Website', 'Mobile App'] },
+                evidenceLink: { type: 'STRING' },
+              },
+              required: ['description', 'platform'],
+            },
+          },
+        },
+        required: ['tickets'],
+      },
+    },
+  });
+
+  for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body,
+      }
+    );
+    if (res.status === 404) continue;
+    if (res.ok) {
+      const data = await res.json();
+      const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const parsed = JSON.parse(rawJson);
+      const tickets = (parsed.tickets || [])
+        .map((t) => ({
+          description: scrubSequentialNumberPrefix(t.description),
+          platform:
+            t.platform === 'Mobile App'
+              ? 'Mobile App'
+              : t.platform === 'Website'
+                ? 'Website'
+                : defPlat,
+          evidenceLink: String(t.evidenceLink || '').trim(),
+        }))
+        .filter((t) => t.description.length > 0);
+      if (tickets.length > 0) return tickets;
+    }
+    const errJson = await res.json().catch(() => ({}));
+    throw new Error(
+      errJson?.error?.message || `Gemini HTTP ${res.status}`
+    );
+  }
+  return deterministicSplitIssues(rawText, defaultPlatform);
+}
+
+    // 7a. Parse Multi-Issue Input via Google Gemini (using user's Gmail OAuth Bearer token)
+    if (req.method === 'POST' && pathname === '/api/issues/parse-multi') {
+      const body = await readJsonBody(req);
+      const rawText = String(body.rawText || '').trim();
+      if (!rawText) {
+        sendJson(res, 400, { ok: false, error: 'Please describe one or more issues to parse.' });
+        return;
+      }
+      const geminiBearer = String(body.geminiAccessToken || bearer || '').trim();
+      const tickets = await parseIssuesWithGeminiBearer(
+        rawText,
+        body.defaultPlatform || 'Website',
+        geminiBearer
+      );
+      sendJson(res, 200, { ok: true, tickets });
+      return;
+    }
+
+    // 7b. Create Multiple Parsed Tickets Atomically + Sync Drive & Sheet
+    if (req.method === 'POST' && pathname === '/api/issues/batch') {
+      const body = await readJsonBody(req);
+      const rawTickets = Array.isArray(body.tickets) ? body.tickets : [];
+      if (!rawTickets.length) {
+        sendJson(res, 400, { ok: false, error: 'No parsed tickets provided.' });
+        return;
+      }
+      const statusInfo = await getAuthAndSyncStatus();
+      const inlineUploaded = await uploadInlineFiles(body.files || [], bearer);
+      const createdIssues = [];
+
+      for (const item of rawTickets) {
+        const cleanDesc = scrubSequentialNumberPrefix(item.description || '');
+        if (!cleanDesc) continue;
+        const created = createIssueLocal({
+          platform: item.platform === 'Mobile App' ? 'Mobile App' : 'Website',
+          description: cleanDesc,
+          evidenceLink: item.evidenceLink || body.evidenceLink || '',
+          attachments: inlineUploaded,
+          initialNote: '',
+          userEmail: statusInfo.user?.email || body.userEmail || '',
+          userName: statusInfo.user?.displayName || body.userName || '',
+        });
+        createdIssues.push(getIssueById(created.id));
+      }
+
+      const syncRes = await syncAllWithGoogleDrive({ bearerToken: bearer });
+      const updatedStatus = await getAuthAndSyncStatus();
+
+      sendJson(res, 201, {
+        ok: true,
+        createdIssues,
+        issue: createdIssues[createdIssues.length - 1] || null,
+        issues: listAllIssues(),
+        sync: syncRes,
+        ...updatedStatus,
+      });
+      return;
+    }
+
     // 7. Create New Issue + Upload Files + Sync Drive DB & Google Spreadsheet
     if (req.method === 'POST' && pathname === '/api/issues') {
       const body = await readJsonBody(req);

@@ -333,3 +333,151 @@ function gasAddIssueNote(issueId, noteText) {
     syncedAt: state.db.updatedAt,
   };
 }
+
+function scrubSequentialNumberPrefix_(input) {
+  var s = String(input || '').trim();
+  var pattern = /^(?:[-*•]\s*)?(?:(?:issue|ticket|item|bug|problem)\s*#?\s*\d+\s*[:.)\-–—]+\s*|#\s*\d+\s*[:.)\-–—]*\s*|\(\s*\d+\s*\)\s*[:.\-–—]*\s*|\[\s*\d+\s*\]\s*[:.\-–—]*\s*|\d+\s*(?:[.):\-–—]+)\s*)/i;
+  while (pattern.test(s)) {
+    s = s.replace(pattern, '').trim();
+  }
+  return s.trim();
+}
+
+function gasParseMultiIssues(rawText, defaultPlatform) {
+  var cleaned = String(rawText || '').trim();
+  if (!cleaned) throw new Error('Please describe one or more issues to parse.');
+  var defPlat = defaultPlatform === 'Mobile App' ? 'Mobile App' : 'Website';
+  var oauthToken = ScriptApp.getOAuthToken();
+
+  var systemPrompt =
+    'You are an expert CDK dealership software issue triage parser.\n' +
+    'Split the user input into separate, distinct issue tickets.\n' +
+    '1. Extract each distinct issue from paragraphs, bullet points, or sequentially numbered lists ("1. ... 2. ...", "1) ... 2) ...", "#1: ...", "Issue 1 - ...").\n' +
+    '2. CRITICAL: Completely scrub all leading sequential numbers, bullets, and issue-index labels from the start of every ticket description while preserving genuine technical numbers (like 404 or 2026).\n' +
+    '3. Set platform to "Mobile App" or "Website" (default "' + defPlat + '").\n' +
+    '4. Set evidenceLink to any URL tied to that issue, or "".';
+
+  var bodyObj = {
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: [{ text: cleaned }] }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          tickets: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                description: { type: 'STRING' },
+                platform: { type: 'STRING', enum: ['Website', 'Mobile App'] },
+                evidenceLink: { type: 'STRING' }
+              },
+              required: ['description', 'platform']
+            }
+          }
+        },
+        required: ['tickets']
+      }
+    }
+  };
+
+  var resp = UrlFetchApp.fetch(
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+    {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + oauthToken },
+      payload: JSON.stringify(bodyObj),
+      muteHttpExceptions: true
+    }
+  );
+
+  if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) {
+    throw new Error('Gemini API error (' + resp.getResponseCode() + '): ' + resp.getContentText());
+  }
+
+  var decoded = JSON.parse(resp.getContentText());
+  var rawJson = decoded.candidates[0].content.parts[0].text || '{}';
+  var parsed = JSON.parse(rawJson);
+  var tickets = (parsed.tickets || [])
+    .map(function (t) {
+      return {
+        description: scrubSequentialNumberPrefix_(t.description),
+        platform: t.platform === 'Mobile App' ? 'Mobile App' : (t.platform === 'Website' ? 'Website' : defPlat),
+        evidenceLink: String(t.evidenceLink || '').trim()
+      };
+    })
+    .filter(function (t) {
+      return t.description.length > 0;
+    });
+
+  return { ok: true, tickets: tickets };
+}
+
+function gasCreateBatchIssues(payload) {
+  var email = getCurrentUserEmail_();
+  var folders = ensureDriveFolders_();
+  var state = readOrInitDb_(folders.rootFolder, folders.attFolder);
+  var nowMs = Date.now();
+
+  var uploaded = [];
+  (payload.files || []).forEach(function (f) {
+    var bytes = Utilities.base64Decode(f.base64);
+    var blob = Utilities.newBlob(bytes, f.mimeType || 'application/octet-stream', f.name);
+    var driveFile = folders.attFolder.createFile(blob);
+    uploaded.push({
+      id: Utilities.getUuid(),
+      name: f.name,
+      mimeType: f.mimeType || 'application/octet-stream',
+      size: bytes.length,
+      driveFileId: driveFile.getId(),
+      webViewLink: driveFile.getUrl(),
+      uploadedAt: new Date(nowMs).toISOString(),
+    });
+  });
+
+  var nextNum = Number(state.db.nextIssueNumber || 1001);
+  var createdIssues = [];
+  (payload.tickets || []).forEach(function (t, idx) {
+    var cleanDesc = scrubSequentialNumberPrefix_(t.description);
+    if (!cleanDesc) return;
+    var stamp = new Date(nowMs + idx).toISOString();
+    var num = nextNum++;
+    createdIssues.push({
+      id: Utilities.getUuid(),
+      issueCode: 'CDK-' + num,
+      issueNumber: num,
+      platform: t.platform === 'Mobile App' ? 'Mobile App' : 'Website',
+      description: cleanDesc,
+      evidenceLink: String(t.evidenceLink || payload.evidenceLink || '').trim(),
+      status: 'Open',
+      attachments: uploaded,
+      notes: [],
+      createdByEmail: email,
+      createdByName: email,
+      createdAt: stamp,
+      updatedAt: stamp,
+      statusUpdatedAt: stamp,
+    });
+  });
+
+  state.db.nextIssueNumber = nextNum;
+  for (var i = 0; i < createdIssues.length; i++) {
+    state.db.issues.unshift(createdIssues[i]);
+  }
+  ensureAndSyncSpreadsheet_(folders.rootFolder, state.db);
+  saveDb_(state.file, state.db);
+
+  return {
+    ok: true,
+    createdIssues: createdIssues,
+    issue: createdIssues[createdIssues.length - 1] || null,
+    issues: state.db.issues,
+    spreadsheetUrl: state.db.spreadsheetUrl,
+    syncedAt: state.db.updatedAt,
+  };
+}
+

@@ -242,3 +242,41 @@ class StagedUploadFile {
         'base64': base64,
       };
 }
+
+/// Scrubs leading sequential numbering markers (e.g., "1. ", "2) ", "(3) ", "#4: ",
+/// "Issue 5 - ", "• 6. ") while preserving genuine numbers inside technical descriptions.
+String scrubSequentialNumberPrefix(String input) {
+  var s = input.trim();
+  final pattern = RegExp(
+    r'^(?:[-*•]\s*)?(?:(?:issue|ticket|item|bug|problem)\s*#?\s*\d+\s*[:.)\-–—]+\s*|#\s*\d+\s*[:.)\-–—]*\s*|\(\s*\d+\s*\)\s*[:.\-–—]*\s*|\[\s*\d+\s*\]\s*[:.\-–—]*\s*|\d+\s*(?:[.):\-–—]+)\s*)',
+    caseSensitive: false,
+  );
+  while (pattern.hasMatch(s)) {
+    s = s.replaceFirst(pattern, '').trimLeft();
+  }
+  return s.trim();
+}
+
+class ParsedTicketDraft {
+  final String description;
+  final String platform; // 'Website' | 'Mobile App'
+  final String evidenceLink;
+
+  const ParsedTicketDraft({
+    required this.description,
+    required this.platform,
+    this.evidenceLink = '',
+  });
+
+  ParsedTicketDraft copyWith({
+    String? description,
+    String? platform,
+    String? evidenceLink,
+  }) {
+    return ParsedTicketDraft(
+      description: description ?? this.description,
+      platform: platform ?? this.platform,
+      evidenceLink: evidenceLink ?? this.evidenceLink,
+    );
+  }
+}

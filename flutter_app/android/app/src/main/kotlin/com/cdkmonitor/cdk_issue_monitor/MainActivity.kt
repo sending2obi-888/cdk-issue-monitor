@@ -32,19 +32,29 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL = "com.cdkmonitor.app/native"
         private const val PREFS_NAME = "cdk_issue_monitor_prefs"
         private const val KEY_EMAIL = "signed_in_email"
+        private const val KEY_GEMINI_GRANTED = "gemini_permission_granted"
         private const val LOCAL_STORE_FILE = "cdk_issue_monitor_local_cache.json"
 
         private const val REQ_CHOOSE_ACCOUNT = 7101
         private const val REQ_GOOGLE_SIGN_IN = 7102
         private const val REQ_GOOGLE_CONSENT = 7103
         private const val REQ_PICK_FILES = 7104
+        private const val REQ_GEMINI_CONSENT = 7105
 
         private const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
-        private const val OAUTH_SCOPES =
+        private const val GEMINI_RETRIEVER_SCOPE =
+            "https://www.googleapis.com/auth/generative-language.retriever"
+        private const val CLOUD_PLATFORM_SCOPE =
+            "https://www.googleapis.com/auth/cloud-platform"
+
+        private const val DRIVE_OAUTH_SCOPES =
             "oauth2:$DRIVE_FILE_SCOPE https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+        private const val GEMINI_OAUTH_SCOPES =
+            "oauth2:$GEMINI_RETRIEVER_SCOPE $CLOUD_PLATFORM_SCOPE"
     }
 
     private var pendingSignInResult: MethodChannel.Result? = null
+    private var pendingGeminiPermResult: MethodChannel.Result? = null
     private var pendingPickFilesResult: MethodChannel.Result? = null
     private var pendingEmail: String = ""
 
@@ -58,17 +68,45 @@ class MainActivity : FlutterActivity() {
                         val invalidateToken = call.argument<String>("invalidateToken")
                         restoreSavedSession(invalidateToken, result)
                     }
+                    "requestGeminiPermission" -> {
+                        val emailArg = call.argument<String>("email")?.trim().orEmpty()
+                        val invalidateToken = call.argument<String>("invalidateToken")
+                        val targetEmail = emailArg.ifEmpty { getSavedEmail() }
+                        requestGeminiTokenForEmail(
+                            email = targetEmail,
+                            invalidateToken = invalidateToken,
+                            allowInteractiveConsent = true,
+                            callback = result
+                        )
+                    }
+                    "restoreGeminiSession" -> {
+                        val emailArg = call.argument<String>("email")?.trim().orEmpty()
+                        val invalidateToken = call.argument<String>("invalidateToken")
+                        val targetEmail = emailArg.ifEmpty { getSavedEmail() }
+                        if (targetEmail.isEmpty() || !isGeminiMarkedGranted()) {
+                            result.success(mapOf("granted" to false, "geminiAccessToken" to ""))
+                        } else {
+                            requestGeminiTokenForEmail(
+                                email = targetEmail,
+                                invalidateToken = invalidateToken,
+                                allowInteractiveConsent = false,
+                                callback = result
+                            )
+                        }
+                    }
                     "getSigningInfo" -> {
                         result.success(
                             mapOf(
                                 "packageName" to packageName,
                                 "sha1" to computeSigningSha1(),
-                                "savedEmail" to getSavedEmail()
+                                "savedEmail" to getSavedEmail(),
+                                "geminiGranted" to isGeminiMarkedGranted()
                             )
                         )
                     }
                     "signOut" -> {
                         saveEmail("")
+                        setGeminiMarkedGranted(false)
                         buildGoogleSignInClient().signOut().addOnCompleteListener {
                             result.success(mapOf("signedIn" to false))
                         }
@@ -92,7 +130,11 @@ class MainActivity : FlutterActivity() {
         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
             .requestProfile()
-            .requestScopes(Scope(DRIVE_FILE_SCOPE))
+            .requestScopes(
+                Scope(DRIVE_FILE_SCOPE),
+                Scope(GEMINI_RETRIEVER_SCOPE),
+                Scope(CLOUD_PLATFORM_SCOPE)
+            )
             .build()
         return GoogleSignIn.getClient(this, gso)
     }
@@ -106,6 +148,18 @@ class MainActivity : FlutterActivity() {
         val edit = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
         if (email.isBlank()) edit.remove(KEY_EMAIL) else edit.putString(KEY_EMAIL, email.trim())
         edit.apply()
+    }
+
+    private fun isGeminiMarkedGranted(): Boolean {
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_GEMINI_GRANTED, false)
+    }
+
+    private fun setGeminiMarkedGranted(granted: Boolean) {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_GEMINI_GRANTED, granted)
+            .apply()
     }
 
     private fun computeSigningSha1(): String {
@@ -162,7 +216,7 @@ class MainActivity : FlutterActivity() {
             result.success(mapOf("signedIn" to false))
             return
         }
-        mintTokenForAccount(
+        mintDriveTokenForAccount(
             email = savedEmail,
             invalidateToken = invalidateToken,
             allowInteractiveConsent = false,
@@ -170,7 +224,7 @@ class MainActivity : FlutterActivity() {
         )
     }
 
-    private fun mintTokenForAccount(
+    private fun mintDriveTokenForAccount(
         email: String,
         invalidateToken: String?,
         allowInteractiveConsent: Boolean,
@@ -187,19 +241,37 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {
                     }
                 }
-                val token = GoogleAuthUtil.getToken(
+                val account = Account(cleanEmail, "com.google")
+                val driveToken = GoogleAuthUtil.getToken(
                     applicationContext,
-                    Account(cleanEmail, "com.google"),
-                    OAUTH_SCOPES
+                    account,
+                    DRIVE_OAUTH_SCOPES
                 )
                 saveEmail(cleanEmail)
+
+                // Also silently mint Gemini token if already granted on this account
+                var geminiToken = ""
+                if (isGeminiMarkedGranted()) {
+                    try {
+                        geminiToken = GoogleAuthUtil.getToken(
+                            applicationContext,
+                            account,
+                            GEMINI_OAUTH_SCOPES
+                        )
+                    } catch (_: Exception) {
+                        geminiToken = ""
+                    }
+                }
+
                 runOnUiThread {
                     callback.success(
                         mapOf(
                             "signedIn" to true,
                             "email" to cleanEmail,
                             "displayName" to cleanEmail,
-                            "accessToken" to token
+                            "accessToken" to driveToken,
+                            "geminiAccessToken" to geminiToken,
+                            "geminiGranted" to geminiToken.isNotEmpty()
                         )
                     )
                 }
@@ -231,6 +303,78 @@ class MainActivity : FlutterActivity() {
                             "packageName" to packageName,
                             "sha1" to computeSigningSha1(),
                             "authError" to (e.localizedMessage ?: e.javaClass.simpleName)
+                        )
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun requestGeminiTokenForEmail(
+        email: String,
+        invalidateToken: String?,
+        allowInteractiveConsent: Boolean,
+        callback: MethodChannel.Result
+    ) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isEmpty()) {
+            callback.success(
+                mapOf(
+                    "granted" to false,
+                    "error" to "Sign in with your Google account first."
+                )
+            )
+            return
+        }
+        pendingEmail = cleanEmail
+
+        Thread {
+            try {
+                if (!invalidateToken.isNullOrBlank()) {
+                    try {
+                        GoogleAuthUtil.clearToken(applicationContext, invalidateToken)
+                    } catch (_: Exception) {
+                    }
+                }
+                val geminiToken = GoogleAuthUtil.getToken(
+                    applicationContext,
+                    Account(cleanEmail, "com.google"),
+                    GEMINI_OAUTH_SCOPES
+                )
+                setGeminiMarkedGranted(true)
+                runOnUiThread {
+                    callback.success(
+                        mapOf(
+                            "granted" to true,
+                            "email" to cleanEmail,
+                            "geminiAccessToken" to geminiToken
+                        )
+                    )
+                }
+            } catch (recoverable: UserRecoverableAuthException) {
+                val consentIntent = recoverable.intent
+                if (allowInteractiveConsent && consentIntent != null) {
+                    runOnUiThread {
+                        pendingGeminiPermResult = callback
+                        startActivityForResult(consentIntent, REQ_GEMINI_CONSENT)
+                    }
+                } else {
+                    setGeminiMarkedGranted(false)
+                    runOnUiThread {
+                        callback.success(
+                            mapOf(
+                                "granted" to false,
+                                "needsConsent" to true
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    callback.success(
+                        mapOf(
+                            "granted" to false,
+                            "error" to (e.localizedMessage ?: e.javaClass.simpleName)
                         )
                     )
                 }
@@ -296,7 +440,7 @@ class MainActivity : FlutterActivity() {
             if (resultCode == Activity.RESULT_OK && data != null) {
                 val email = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim() ?: ""
                 if (email.isNotEmpty()) {
-                    mintTokenForAccount(
+                    mintDriveTokenForAccount(
                         email = email,
                         invalidateToken = null,
                         allowInteractiveConsent = true,
@@ -317,7 +461,7 @@ class MainActivity : FlutterActivity() {
                     .getResult(ApiException::class.java)
                 val email = acct?.email?.trim() ?: ""
                 if (email.isNotEmpty()) {
-                    mintTokenForAccount(
+                    mintDriveTokenForAccount(
                         email = email,
                         invalidateToken = null,
                         allowInteractiveConsent = true,
@@ -342,7 +486,7 @@ class MainActivity : FlutterActivity() {
             val res = pendingSignInResult ?: return
             pendingSignInResult = null
             if (resultCode == Activity.RESULT_OK && pendingEmail.isNotEmpty()) {
-                mintTokenForAccount(
+                mintDriveTokenForAccount(
                     email = pendingEmail,
                     invalidateToken = null,
                     allowInteractiveConsent = false,
@@ -350,6 +494,28 @@ class MainActivity : FlutterActivity() {
                 )
             } else {
                 res.success(mapOf("signedIn" to false, "canceled" to true))
+            }
+            return
+        }
+
+        if (requestCode == REQ_GEMINI_CONSENT) {
+            val res = pendingGeminiPermResult ?: return
+            pendingGeminiPermResult = null
+            if (resultCode == Activity.RESULT_OK && pendingEmail.isNotEmpty()) {
+                requestGeminiTokenForEmail(
+                    email = pendingEmail,
+                    invalidateToken = null,
+                    allowInteractiveConsent = false,
+                    callback = res
+                )
+            } else {
+                res.success(
+                    mapOf(
+                        "granted" to false,
+                        "canceled" to true,
+                        "error" to "Google Gemini permission was not granted."
+                    )
+                )
             }
             return
         }

@@ -57,7 +57,30 @@
       window.addEventListener('focus', function () { cb(); });
       window.addEventListener('online', function () { cb(); });
     };
+
+    window.cdkRequestWebGeminiToken = function (clientId, emailHint) {
+      return new Promise(function (resolve) {
+        if (!clientId || !window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+          resolve(JSON.stringify({ granted: false, error: 'Google Identity Services unavailable.' }));
+          return;
+        }
+        var tc = window.google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: 'https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform',
+          hint: emailHint || '',
+          callback: function (resp) {
+            if (resp && resp.access_token) {
+              resolve(JSON.stringify({ granted: true, geminiAccessToken: resp.access_token }));
+            } else {
+              resolve(JSON.stringify({ granted: false, error: (resp && (resp.error_description || resp.error)) || 'Permission denied.' }));
+            }
+          }
+        });
+        tc.requestAccessToken({ prompt: 'consent' });
+      });
+    };
   </script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <script src="flutter_bootstrap.js" async></script>

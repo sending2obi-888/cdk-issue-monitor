@@ -72,6 +72,9 @@ class CdkSyncService extends ChangeNotifier {
   String _userName = '';
   String _userPhotoUrl = '';
   String _accessToken = '';
+  String _geminiAccessToken = '';
+  bool _geminiPermissionGranted = false;
+  bool _geminiPromptShownThisSession = false;
   String _refreshToken = '';
   String _driveRootFolderId = '';
   String _driveAttFolderId = '';
@@ -93,11 +96,23 @@ class CdkSyncService extends ChangeNotifier {
   String get userName => _userName;
   String get userPhotoUrl => _userPhotoUrl;
   String get accessToken => _accessToken;
+  String get geminiAccessToken => _geminiAccessToken;
+  bool get geminiPermissionGranted =>
+      _geminiPermissionGranted && _geminiAccessToken.isNotEmpty;
+  bool get shouldShowStartupGeminiPermissionPrompt =>
+      _signedIn &&
+      !geminiPermissionGranted &&
+      !_geminiPromptShownThisSession;
   String get spreadsheetUrl => _spreadsheetUrl;
   String get spreadsheetId => _spreadsheetId;
   DateTime? get lastSyncedAt => _lastSyncedAt;
   String? get lastError => _lastError;
   List<CdkIssue> get issues => List<CdkIssue>.unmodifiable(_issues);
+
+  void markGeminiPromptShown() {
+    _geminiPromptShownThisSession = true;
+    notifyListeners();
+  }
 
   /// Defaults to the target platform chosen on the most recent issue (or saved preference).
   String get defaultNextPlatform {
@@ -180,6 +195,11 @@ class CdkSyncService extends ChangeNotifier {
         _userEmail = (restored['email'] ?? _userEmail).toString();
         _userName = (restored['displayName'] ?? _userEmail).toString();
         _accessToken = restored['accessToken'].toString();
+        final gemTok = (restored['geminiAccessToken'] ?? '').toString();
+        if (gemTok.isNotEmpty) {
+          _geminiAccessToken = gemTok;
+          _geminiPermissionGranted = true;
+        }
         _lastError = null;
         notifyListeners();
         return true;
@@ -296,6 +316,11 @@ class CdkSyncService extends ChangeNotifier {
           _userEmail = (nativeRes['email'] ?? '').toString();
           _userName = (nativeRes['displayName'] ?? _userEmail).toString();
           _accessToken = tok;
+          final gemTok = (nativeRes['geminiAccessToken'] ?? '').toString();
+          if (gemTok.isNotEmpty) {
+            _geminiAccessToken = gemTok;
+            _geminiPermissionGranted = true;
+          }
           await _fetchGoogleUserInfoIfAvailable();
           await _saveAndroidLocalStore();
           await syncOnAppOpen(pushAfterMerge: true);
@@ -413,6 +438,9 @@ class CdkSyncService extends ChangeNotifier {
     } catch (_) {}
     _signedIn = false;
     _accessToken = '';
+    _geminiAccessToken = '';
+    _geminiPermissionGranted = false;
+    _geminiPromptShownThisSession = false;
     _refreshToken = '';
     _userEmail = '';
     _userName = '';
@@ -1259,5 +1287,370 @@ class CdkSyncService extends ChangeNotifier {
       _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
       notifyListeners();
     }
+  }
+
+  // ===========================================================================
+  // Google Gemini OAuth Permission + Multi-Issue Parsing & Batch Creation
+  // ===========================================================================
+
+  /// Requests OAuth permission (`generative-language.retriever` + `cloud-platform`)
+  /// using the exact Gmail account the user used to log in.
+  Future<bool> requestGeminiPermission({String? invalidateToken}) async {
+    _geminiPromptShownThisSession = true;
+    notifyListeners();
+
+    if (kIsWeb) {
+      if (embeddedWebClientId.isNotEmpty) {
+        final webRes =
+            await requestWebGeminiTokenBridge(embeddedWebClientId, _userEmail);
+        final tok = (webRes['geminiAccessToken'] ?? '').toString();
+        if (webRes['granted'] == true && tok.isNotEmpty) {
+          _geminiAccessToken = tok;
+          _geminiPermissionGranted = true;
+          notifyListeners();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    try {
+      final res = await _nativeChannel.invokeMapMethod<String, dynamic>(
+        'requestGeminiPermission',
+        <String, dynamic>{
+          'email': _userEmail,
+          'invalidateToken': invalidateToken,
+        },
+      );
+      if (res != null && res['granted'] == true) {
+        final tok = (res['geminiAccessToken'] ?? '').toString();
+        if (tok.isNotEmpty) {
+          _geminiAccessToken = tok;
+          _geminiPermissionGranted = true;
+          _lastError = null;
+          notifyListeners();
+          return true;
+        }
+      }
+      final err = (res?['error'] ?? '').toString();
+      if (err.isNotEmpty && res?['canceled'] != true) {
+        _lastError = err;
+        notifyListeners();
+      }
+      return false;
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Parses free-form multi-issue paragraphs or sequentially numbered lists into
+  /// separate tickets using Google Gemini with the logged-in Gmail user's OAuth token,
+  /// scrubbing all leading sequential issue numbers from every parsed ticket.
+  Future<List<ParsedTicketDraft>> parseMultiIssuesWithGemini({
+    required String rawText,
+    required String defaultPlatform,
+  }) async {
+    final cleanedInput = rawText.trim();
+    if (cleanedInput.isEmpty) {
+      throw Exception('Please describe one or more issues to parse.');
+    }
+
+    // Ensure Gemini permission & OAuth token are obtained from the logged-in Gmail account
+    if (_geminiAccessToken.isEmpty) {
+      final granted = await requestGeminiPermission();
+      if (!granted || _geminiAccessToken.isEmpty) {
+        if (kIsWeb && apiBaseUrl.isNotEmpty) {
+          final res = await http
+              .post(
+                Uri.parse('$apiBaseUrl/api/issues/parse-multi'),
+                headers: _jsonHeaders(),
+                body: jsonEncode({
+                  'rawText': cleanedInput,
+                  'defaultPlatform': defaultPlatform,
+                }),
+              )
+              .timeout(const Duration(seconds: 35));
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          if (res.statusCode >= 300 || data['ok'] == false) {
+            throw Exception(data['error'] ?? 'Failed to parse issues.');
+          }
+          final rawTickets = (data['tickets'] as List?) ?? const [];
+          return rawTickets.whereType<Map>().map((item) {
+            final plat = (item['platform'] ?? defaultPlatform).toString() ==
+                    'Mobile App'
+                ? 'Mobile App'
+                : 'Website';
+            return ParsedTicketDraft(
+              description: scrubSequentialNumberPrefix(
+                  (item['description'] ?? '').toString()),
+              platform: plat,
+              evidenceLink: (item['evidenceLink'] ?? '').toString().trim(),
+            );
+          }).where((d) => d.description.isNotEmpty).toList();
+        }
+        throw Exception(
+          'Google Gemini permission is required to parse multiple issues with your signed-in Gmail account.',
+        );
+      }
+    }
+
+    return _callGeminiGenerateContent(
+      rawText: cleanedInput,
+      defaultPlatform: defaultPlatform,
+      allowTokenRefreshRetry: true,
+    );
+  }
+
+  Future<List<ParsedTicketDraft>> _callGeminiGenerateContent({
+    required String rawText,
+    required String defaultPlatform,
+    required bool allowTokenRefreshRetry,
+  }) async {
+    final systemPrompt = '''
+You are an expert CDK dealership software issue triage parser.
+Split the user's input into separate, distinct issue tickets.
+Rules:
+1. Whether the user provides a paragraph describing multiple issues, bullet points, or sequentially numbered issues (such as "1. ... 2. ...", "1) ... 2) ...", "(1) ... (2) ...", "#1: ... #2: ...", or "Issue 1 - ..."), extract each distinct issue into its own separate ticket.
+2. CRITICAL: Completely scrub and remove all sequential numbering, list markers, bullet characters, or issue-index labels (e.g., "1.", "2)", "#3:", "Issue 4 -") from the start of every ticket description. Preserve numbers that are genuinely part of the technical issue itself (such as HTTP 404, 2026 model year, or "30 seconds").
+3. Keep each ticket description clear, complete, and self-contained.
+4. Set "platform" to "Mobile App" if that specific issue explicitly mentions the mobile app/phone/iOS/Android app, "Website" if it explicitly mentions the website/browser/portal, or "$defaultPlatform" when not explicitly stated.
+5. Extract any URL specifically tied to an issue into "evidenceLink", or "" if none.
+''';
+
+    final requestBody = jsonEncode({
+      'systemInstruction': {
+        'parts': [
+          {'text': systemPrompt}
+        ]
+      },
+      'contents': [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': rawText}
+          ]
+        }
+      ],
+      'generationConfig': {
+        'temperature': 0.1,
+        'responseMimeType': 'application/json',
+        'responseSchema': {
+          'type': 'OBJECT',
+          'properties': {
+            'tickets': {
+              'type': 'ARRAY',
+              'items': {
+                'type': 'OBJECT',
+                'properties': {
+                  'description': {'type': 'STRING'},
+                  'platform': {
+                    'type': 'STRING',
+                    'enum': ['Website', 'Mobile App']
+                  },
+                  'evidenceLink': {'type': 'STRING'},
+                },
+                'required': ['description', 'platform'],
+              },
+            },
+          },
+          'required': ['tickets'],
+        },
+      },
+    });
+
+    final modelsToTry = <String>['gemini-2.5-flash', 'gemini-2.0-flash'];
+    http.Response? lastRes;
+
+    for (final model in modelsToTry) {
+      final res = await http
+          .post(
+            Uri.parse(
+                'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
+            headers: {
+              'Authorization': 'Bearer $_geminiAccessToken',
+              'Content-Type': 'application/json',
+            },
+            body: requestBody,
+          )
+          .timeout(const Duration(seconds: 35));
+
+      lastRes = res;
+
+      if (res.statusCode == 401 && allowTokenRefreshRetry) {
+        final refreshed =
+            await requestGeminiPermission(invalidateToken: _geminiAccessToken);
+        if (refreshed && _geminiAccessToken.isNotEmpty) {
+          return _callGeminiGenerateContent(
+            rawText: rawText,
+            defaultPlatform: defaultPlatform,
+            allowTokenRefreshRetry: false,
+          );
+        }
+      }
+
+      if (res.statusCode == 404) {
+        continue; // Try fallback model name
+      }
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        final candidates = (decoded['candidates'] as List?) ?? const [];
+        if (candidates.isEmpty) {
+          throw Exception('Gemini returned no parsed candidates.');
+        }
+        final parts =
+            (candidates.first['content']?['parts'] as List?) ?? const [];
+        final rawJsonText =
+            parts.isEmpty ? '{}' : (parts.first['text'] ?? '{}').toString();
+        final parsedObj = jsonDecode(rawJsonText) as Map<String, dynamic>;
+        final rawTickets = (parsedObj['tickets'] as List?) ?? const [];
+
+        final drafts = <ParsedTicketDraft>[];
+        for (final item in rawTickets) {
+          if (item is! Map) continue;
+          final scrubbedDesc =
+              scrubSequentialNumberPrefix((item['description'] ?? '').toString());
+          if (scrubbedDesc.isEmpty) continue;
+          final platRaw = (item['platform'] ?? defaultPlatform).toString();
+          final plat = platRaw == 'Mobile App' ? 'Mobile App' : (platRaw == 'Website' ? 'Website' : defaultPlatform);
+          final link = (item['evidenceLink'] ?? '').toString().trim();
+          drafts.add(
+            ParsedTicketDraft(
+              description: scrubbedDesc,
+              platform: plat,
+              evidenceLink: link,
+            ),
+          );
+        }
+
+        if (drafts.isEmpty) {
+          throw Exception('No valid issues could be extracted from the text.');
+        }
+        return drafts;
+      }
+
+      // Surface actionable GCP API enablement hint on 403 SERVICE_DISABLED
+      String apiMsg = 'Gemini HTTP ${res.statusCode}';
+      try {
+        final errBody = jsonDecode(res.body) as Map<String, dynamic>;
+        final msg = (errBody['error']?['message'] ?? '').toString();
+        if (msg.isNotEmpty) apiMsg = msg;
+      } catch (_) {}
+
+      if (res.statusCode == 403 &&
+          (apiMsg.contains('Generative Language API') ||
+              apiMsg.contains('has not been used') ||
+              apiMsg.contains('SERVICE_DISABLED'))) {
+        throw Exception(
+          'Enable the "Generative Language API" in your Google Cloud Console project (APIs & Services → Library → Generative Language API), then try again.',
+        );
+      }
+      throw Exception(apiMsg);
+    }
+
+    throw Exception(
+        'Unable to reach Google Gemini (${lastRes?.statusCode ?? 'no response'}).');
+  }
+
+  /// Creates multiple separate tickets atomically in Google Drive & Google Sheets.
+  Future<List<CdkIssue>> submitBatchIssues({
+    required List<ParsedTicketDraft> drafts,
+    String sharedEvidenceLink = '',
+    List<StagedUploadFile> sharedFiles = const <StagedUploadFile>[],
+  }) async {
+    if (drafts.isEmpty) return const <CdkIssue>[];
+
+    if (!kIsWeb && _accessToken.isNotEmpty) {
+      _isSyncing = true;
+      notifyListeners();
+      try {
+        final folders = await _ensureDriveFolders(_accessToken);
+        _driveRootFolderId = folders.$1;
+        _driveAttFolderId = folders.$2;
+        final pulled =
+            await _pullDbJsonFromDrive(_accessToken, _driveRootFolderId);
+        if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
+        if (pulled.$2 != null) _mergeRemoteSnapshotIntoLocal(pulled.$2!);
+
+        final uploadedAtts = <IssueAttachment>[];
+        for (final f in sharedFiles) {
+          final att = await _uploadStagedFileToDrive(
+            _accessToken,
+            _driveAttFolderId,
+            f,
+          );
+          uploadedAtts.add(att);
+        }
+
+        var nextNum = max(
+          _nextIssueNumber,
+          _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber)) + 1,
+        );
+
+        final createdList = <CdkIssue>[];
+        final baseMs = DateTime.now().millisecondsSinceEpoch;
+        for (var i = 0; i < drafts.length; i++) {
+          final d = drafts[i];
+          final cleanDesc = scrubSequentialNumberPrefix(d.description);
+          if (cleanDesc.isEmpty) continue;
+          final stamp = DateTime.fromMillisecondsSinceEpoch(baseMs + i)
+              .toUtc()
+              .toIso8601String();
+          final num = nextNum++;
+          final link = d.evidenceLink.trim().isNotEmpty
+              ? d.evidenceLink.trim()
+              : sharedEvidenceLink.trim();
+
+          createdList.add(
+            CdkIssue(
+              id: 'iss_${baseMs}_${i}_${Random().nextInt(99999)}',
+              issueCode: 'CDK-$num',
+              issueNumber: num,
+              platform: d.platform,
+              description: cleanDesc,
+              evidenceLink: link,
+              status: 'Open',
+              attachments: uploadedAtts,
+              notes: const <IssueNote>[],
+              createdByEmail: _userEmail,
+              createdByName: _userName.isNotEmpty ? _userName : _userEmail,
+              createdAt: stamp,
+              updatedAt: stamp,
+              statusUpdatedAt: stamp,
+            ),
+          );
+        }
+
+        _nextIssueNumber = nextNum;
+        if (createdList.isNotEmpty) {
+          _lastUsedPlatform = createdList.last.platform;
+          _issues = <CdkIssue>[...createdList.reversed, ..._issues];
+        }
+        await _saveAndroidLocalStore();
+        await syncOnAppOpen(pushAfterMerge: true);
+        return createdList;
+      } finally {
+        _isSyncing = false;
+        notifyListeners();
+      }
+    }
+
+    // Fallback sequential creation via backend server
+    final out = <CdkIssue>[];
+    for (var i = 0; i < drafts.length; i++) {
+      final d = drafts[i];
+      final iss = await submitNewIssue(
+        platform: d.platform,
+        description: scrubSequentialNumberPrefix(d.description),
+        evidenceLink: d.evidenceLink.isNotEmpty
+            ? d.evidenceLink
+            : sharedEvidenceLink,
+        files: i == 0 ? sharedFiles : const <StagedUploadFile>[],
+      );
+      out.add(iss);
+    }
+    return out;
   }
 }

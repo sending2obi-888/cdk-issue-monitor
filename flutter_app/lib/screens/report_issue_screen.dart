@@ -18,12 +18,16 @@ class ReportIssueScreen extends StatefulWidget {
 class _ReportIssueScreenState extends State<ReportIssueScreen> {
   final _formKey = GlobalKey<FormState>();
   final _descCtrl = TextEditingController();
+  final _multiIssueCtrl = TextEditingController();
   final _linkCtrl = TextEditingController();
 
   late String _platform; // 'Website' | 'Mobile App'
   bool _userChangedPlatformInDraft = false;
   final List<StagedUploadFile> _stagedFiles = <StagedUploadFile>[];
+  List<ParsedTicketDraft> _parsedDrafts = <ParsedTicketDraft>[];
   bool _submitting = false;
+  bool _parsingMulti = false;
+  bool _requestingPerm = false;
 
   @override
   void initState() {
@@ -33,19 +37,47 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
   }
 
   void _onSyncChanged() {
-    if (!mounted || _userChangedPlatformInDraft || _submitting) return;
-    final nextDefault = CdkSyncService.instance.defaultNextPlatform;
-    if (_platform != nextDefault) {
-      setState(() => _platform = nextDefault);
+    if (!mounted) return;
+    if (!_userChangedPlatformInDraft && !_submitting && !_parsingMulti) {
+      final nextDefault = CdkSyncService.instance.defaultNextPlatform;
+      if (_platform != nextDefault) {
+        setState(() => _platform = nextDefault);
+        return;
+      }
     }
+    setState(() {});
   }
 
   @override
   void dispose() {
     CdkSyncService.instance.removeListener(_onSyncChanged);
     _descCtrl.dispose();
+    _multiIssueCtrl.dispose();
     _linkCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _requestGeminiPermissionExplicit() async {
+    if (_requestingPerm) return;
+    setState(() => _requestingPerm = true);
+    try {
+      final granted =
+          await CdkSyncService.instance.requestGeminiPermission();
+      if (!mounted) return;
+      final email = CdkSyncService.instance.userEmail;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            granted
+                ? 'Google Gemini permission granted for $email!'
+                : (CdkSyncService.instance.lastError ??
+                    'Google Gemini permission was not granted.'),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _requestingPerm = false);
+    }
   }
 
   Future<void> _pickFiles() async {
@@ -63,7 +95,157 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
     }
   }
 
+  Future<void> _previewMultiIssueSplit() async {
+    final raw = _multiIssueCtrl.text.trim();
+    if (raw.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Enter multiple issues or a numbered list in the Multi-Issue field first.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _parsingMulti = true);
+    try {
+      final drafts =
+          await CdkSyncService.instance.parseMultiIssuesWithGemini(
+        rawText: raw,
+        defaultPlatform: _platform,
+      );
+      if (!mounted) return;
+      setState(() {
+        _parsedDrafts = drafts;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Gemini parsed ${drafts.length} separate ${drafts.length == 1 ? 'ticket' : 'tickets'} (separator numbers scrubbed). Review below or tap Create All.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _parsingMulti = false);
+    }
+  }
+
+  Future<void> _createFromDrafts(List<ParsedTicketDraft> drafts) async {
+    if (drafts.isEmpty) return;
+    final evidenceLink = _linkCtrl.text.trim();
+    if (evidenceLink.isNotEmpty &&
+        !evidenceLink.startsWith('http://') &&
+        !evidenceLink.startsWith('https://')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content:
+              Text('Evidence link should start with http:// or https://'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _submitting = true);
+    try {
+      final createdList = await CdkSyncService.instance.submitBatchIssues(
+        drafts: drafts,
+        sharedEvidenceLink: evidenceLink,
+        sharedFiles: List<StagedUploadFile>.from(_stagedFiles),
+      );
+      if (!mounted || createdList.isEmpty) return;
+
+      _multiIssueCtrl.clear();
+      _linkCtrl.clear();
+      final lastPlatform = createdList.last.platform;
+      setState(() {
+        _parsedDrafts = <ParsedTicketDraft>[];
+        _platform = lastPlatform;
+        _userChangedPlatformInDraft = false;
+        _stagedFiles.clear();
+      });
+
+      final firstCode = createdList.first.issueCode;
+      final lastCode = createdList.last.issueCode;
+      final rangeLabel = createdList.length == 1
+          ? firstCode
+          : '$firstCode – $lastCode';
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Created ${createdList.length} separate ${createdList.length == 1 ? 'ticket' : 'tickets'} ($rangeLabel) & synced to Google Drive!',
+          ),
+          action: SnackBarAction(
+            label: 'View Issues',
+            onPressed: () => widget.onIssueCreated(createdList.last.id),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to create parsed tickets: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Future<void> _parseAndCreateMultiIssuesDirectly() async {
+    final raw = _multiIssueCtrl.text.trim();
+    if (raw.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Please describe multiple issues or enter numbered issues in the Multi-Issue field.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    // If user already previewed drafts and didn't clear them, create those directly;
+    // otherwise parse fresh via Gemini with the logged-in Gmail account's OAuth token.
+    if (_parsedDrafts.isNotEmpty) {
+      await _createFromDrafts(_parsedDrafts);
+      return;
+    }
+
+    setState(() => _parsingMulti = true);
+    List<ParsedTicketDraft> drafts = const <ParsedTicketDraft>[];
+    try {
+      drafts = await CdkSyncService.instance.parseMultiIssuesWithGemini(
+        rawText: raw,
+        defaultPlatform: _platform,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$e')),
+        );
+      }
+      if (mounted) setState(() => _parsingMulti = false);
+      return;
+    }
+    if (mounted) setState(() => _parsingMulti = false);
+    if (!mounted || drafts.isEmpty) return;
+
+    await _createFromDrafts(drafts);
+  }
+
   Future<void> _submit() async {
+    // If single-issue field is empty while multi-issue field has text, parse & create multi-issues seamlessly
+    if (_descCtrl.text.trim().isEmpty && _multiIssueCtrl.text.trim().isNotEmpty) {
+      await _parseAndCreateMultiIssuesDirectly();
+      return;
+    }
+
     if (!_formKey.currentState!.validate()) return;
     setState(() => _submitting = true);
 
@@ -109,6 +291,8 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final svc = CdkSyncService.instance;
+    final busyAny = _submitting || _parsingMulti;
 
     return Align(
       alignment: Alignment.topCenter,
@@ -130,7 +314,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Record an issue with CDK\'s website or mobile app. All details and attachments save directly to your Google Drive and sync automatically to your Google Spreadsheet.',
+                  'Record a single issue or paste multiple / sequentially numbered issues to have Google Gemini split them into separate tickets using your signed-in Gmail account.',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: cs.onSurfaceVariant,
                       ),
@@ -201,9 +385,9 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                         ),
                         const SizedBox(height: 22),
 
-                        // 2. Description of the issue
+                        // 2. Description of a Single Issue
                         Text(
-                          '2. Description of the Issue',
+                          '2. Description of the Issue (Single Ticket)',
                           style: Theme.of(context)
                               .textTheme
                               .titleSmall
@@ -212,20 +396,25 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                         const SizedBox(height: 8),
                         TextFormField(
                           controller: _descCtrl,
-                          minLines: 4,
-                          maxLines: 8,
+                          minLines: 3,
+                          maxLines: 7,
                           decoration: const InputDecoration(
                             hintText:
                                 'Describe what happened, affected CDK module or screen, error messages, and steps to reproduce...',
                             border: OutlineInputBorder(),
                           ),
                           validator: (v) {
-                            if (v == null || v.trim().isEmpty) {
-                              return 'Please enter a description of the issue.';
+                            if ((v == null || v.trim().isEmpty) &&
+                                _multiIssueCtrl.text.trim().isEmpty) {
+                              return 'Please enter an issue description (or use the Multi-Issue Gemini field below).';
                             }
                             return null;
                           },
                         ),
+                        const SizedBox(height: 22),
+
+                        // Multi-Issue Bulk Input (Google Gemini)
+                        _buildGeminiMultiIssueSection(context, cs, svc, busyAny),
                         const SizedBox(height: 22),
 
                         // 3. Link to evidence of the issue
@@ -287,7 +476,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                               ),
                               const SizedBox(width: 12),
                               OutlinedButton.icon(
-                                onPressed: _submitting ? null : _pickFiles,
+                                onPressed: busyAny ? null : _pickFiles,
                                 icon: const Icon(Icons.attach_file_rounded,
                                     size: 18),
                                 label: const Text(
@@ -304,8 +493,9 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                             runSpacing: 8,
                             children: List.generate(_stagedFiles.length, (idx) {
                               final f = _stagedFiles[idx];
-                              Widget leading =
-                                  const Icon(Icons.insert_drive_file_outlined, size: 18);
+                              Widget leading = const Icon(
+                                  Icons.insert_drive_file_outlined,
+                                  size: 18);
                               if (f.isImage) {
                                 try {
                                   leading = ClipRRect(
@@ -322,7 +512,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                               return InputChip(
                                 avatar: leading,
                                 label: Text('${f.name} (${f.formattedSize})'),
-                                onDeleted: _submitting
+                                onDeleted: busyAny
                                     ? null
                                     : () => setState(
                                         () => _stagedFiles.removeAt(idx)),
@@ -347,7 +537,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                               ),
                             ),
                             FilledButton.icon(
-                              onPressed: _submitting ? null : _submit,
+                              onPressed: busyAny ? null : _submit,
                               icon: _submitting
                                   ? const SizedBox(
                                       width: 16,
@@ -370,6 +560,280 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildGeminiMultiIssueSection(
+    BuildContext context,
+    ColorScheme cs,
+    CdkSyncService svc,
+    bool busyAny,
+  ) {
+    final emailLabel =
+        svc.userEmail.isNotEmpty ? svc.userEmail : 'signed-in Gmail account';
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cs.primaryContainer.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.auto_awesome_rounded,
+                      size: 19, color: cs.primary),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'Multi-Issue Bulk Input (Google Gemini)',
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              if (svc.geminiPermissionGranted)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.green.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(999),
+                    border:
+                        Border.all(color: Colors.green.withValues(alpha: 0.4)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.verified_rounded,
+                          size: 14, color: Colors.green),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Gemini Token Active ($emailLabel)',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF166534),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed:
+                      _requestingPerm ? null : _requestGeminiPermissionExplicit,
+                  icon: _requestingPerm
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.lock_open_rounded, size: 15),
+                  label: const Text('Grant Gemini Permission'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Describe multiple issues in one block or enter sequentially numbered issues (e.g., "1. ... 2. ... 3. ..."). Google Gemini uses OAuth tokens from $emailLabel to split them into separate tickets and scrubs all leading issue numbers.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  height: 1.4,
+                ),
+          ),
+          if (!svc.geminiPermissionGranted) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: cs.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: cs.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.privacy_tip_outlined,
+                      size: 18, color: cs.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Permission needed: Tap "Grant Gemini Permission" (or "Parse & Create Separate Tickets") to authorize Google Gemini access on $emailLabel.',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          TextField(
+            controller: _multiIssueCtrl,
+            minLines: 4,
+            maxLines: 9,
+            onChanged: (_) {
+              if (_parsedDrafts.isNotEmpty) {
+                setState(() => _parsedDrafts = <ParsedTicketDraft>[]);
+              }
+            },
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: cs.surface,
+              hintText:
+                  'Example:\n1. Service lane RO lookup freezes for 30s on CDK Website\n2. Mobile App push login loops back to sign-in screen\n3. Parts invoice PDF export throws 500 error',
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            alignment: WrapAlignment.end,
+            children: [
+              OutlinedButton.icon(
+                onPressed: busyAny ? null : _previewMultiIssueSplit,
+                icon: _parsingMulti
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.preview_outlined, size: 17),
+                label: Text(_parsingMulti
+                    ? 'Parsing with Gemini…'
+                    : 'Preview Split Tickets'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: busyAny ? null : _parseAndCreateMultiIssuesDirectly,
+                icon: (_parsingMulti || _submitting)
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.auto_awesome_rounded, size: 17),
+                label: Text(
+                  _parsedDrafts.isNotEmpty
+                      ? 'Create All ${_parsedDrafts.length} Separate Tickets'
+                      : 'Parse & Create Separate Tickets',
+                ),
+              ),
+            ],
+          ),
+          if (_parsedDrafts.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Divider(),
+            const SizedBox(height: 8),
+            Text(
+              'Parsed Tickets Preview (${_parsedDrafts.length} — Leading Numbers Scrubbed)',
+              style: Theme.of(context)
+                  .textTheme
+                  .labelLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            ...List.generate(_parsedDrafts.length, (idx) {
+              final draft = _parsedDrafts[idx];
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: cs.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: cs.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: cs.primaryContainer,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            'Ticket ${idx + 1}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: cs.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: const Text('Website',
+                              style: TextStyle(fontSize: 11.5)),
+                          selected: draft.platform == 'Website',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: busyAny
+                              ? null
+                              : (_) => setState(() {
+                                    _parsedDrafts[idx] =
+                                        draft.copyWith(platform: 'Website');
+                                  }),
+                        ),
+                        const SizedBox(width: 6),
+                        ChoiceChip(
+                          label: const Text('Mobile App',
+                              style: TextStyle(fontSize: 11.5)),
+                          selected: draft.platform == 'Mobile App',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: busyAny
+                              ? null
+                              : (_) => setState(() {
+                                    _parsedDrafts[idx] =
+                                        draft.copyWith(platform: 'Mobile App');
+                                  }),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          tooltip: 'Remove ticket from batch',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: busyAny
+                              ? null
+                              : () => setState(
+                                  () => _parsedDrafts.removeAt(idx)),
+                          icon: const Icon(Icons.close_rounded, size: 17),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      draft.description,
+                      style: const TextStyle(fontSize: 13.5, height: 1.4),
+                    ),
+                    if (draft.evidenceLink.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        '🔗 ${draft.evidenceLink}',
+                        style: TextStyle(
+                            fontSize: 12, color: cs.primary),
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
       ),
     );
   }
@@ -400,7 +864,9 @@ class _PlatformChoiceCard extends StatelessWidget {
         duration: const Duration(milliseconds: 150),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: selected ? cs.primaryContainer.withValues(alpha: 0.35) : cs.surface,
+          color: selected
+              ? cs.primaryContainer.withValues(alpha: 0.35)
+              : cs.surface,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: selected ? cs.primary : cs.outlineVariant,

@@ -7,6 +7,12 @@ external JSPromise<JSString> _cdkPickWebFiles();
 @JS('cdkRegisterVisibilityResume')
 external void _cdkRegisterVisibilityResume(JSFunction cb);
 
+@JS('cdkRequestWebGeminiToken')
+external JSPromise<JSString> _cdkRequestWebGeminiToken(
+  JSString clientId,
+  JSString emailHint,
+);
+
 @JS('window.location.origin')
 external JSString _windowOrigin;
 
@@ -38,4 +44,23 @@ String browserOriginBridge() {
   } catch (_) {
     return '';
   }
+}
+
+Future<Map<String, dynamic>> requestWebGeminiTokenBridge(
+  String clientId,
+  String emailHint,
+) async {
+  try {
+    final jsStr = await _cdkRequestWebGeminiToken(
+      clientId.toJS,
+      emailHint.toJS,
+    ).toDart;
+    final raw = jsStr.toDart;
+    if (raw.trim().isNotEmpty) {
+      return Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    }
+  } catch (e) {
+    return <String, dynamic>{'granted': false, 'error': e.toString()};
+  }
+  return const <String, dynamic>{'granted': false};
 }

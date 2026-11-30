@@ -1,5 +1,6 @@
 const STATUS_OPTIONS = ['Open', 'In Progress', 'Unresolved', 'Resolved'];
 const LAST_PLATFORM_KEY = 'cdk_issue_monitor_last_platform_v1';
+const GEMINI_GRANTED_KEY = 'cdk_issue_monitor_gemini_perm_v1';
 
 const state = {
   signedIn: false,
@@ -16,6 +17,10 @@ const state = {
   platformFilter: 'All',
   statusFilter: 'All',
   userChangedPlatformInDraft: false,
+  geminiGranted: false,
+  geminiAccessToken: '',
+  geminiPromptShown: false,
+  parsedMultiDrafts: [], // [{ description, platform, evidenceLink }]
   stagedFiles: [], // { id, name, mimeType, size, base64, previewUrl }
 };
 
@@ -51,6 +56,16 @@ const els = {
   platformRadioWebsite: document.getElementById('platform-radio-website'),
   platformRadioMobile: document.getElementById('platform-radio-mobile'),
   descriptionInput: document.getElementById('issue-description-input'),
+  multiIssuesInput: document.getElementById('multi-issues-input'),
+  previewMultiIssuesBtn: document.getElementById('preview-multi-issues-btn'),
+  parseCreateMultiBtn: document.getElementById('parse-create-multi-btn'),
+  multiIssuesPreviewList: document.getElementById('multi-issues-preview-list'),
+  geminiPermBadge: document.getElementById('gemini-perm-badge'),
+  grantGeminiPermBtn: document.getElementById('grant-gemini-perm-btn'),
+  geminiPermModal: document.getElementById('gemini-perm-modal'),
+  geminiPermEmailLabel: document.getElementById('gemini-perm-email-label'),
+  geminiPermCancelBtn: document.getElementById('gemini-perm-cancel-btn'),
+  geminiPermAllowBtn: document.getElementById('gemini-perm-allow-btn'),
   evidenceLinkInput: document.getElementById('issue-evidence-link-input'),
   uploadDropzone: document.getElementById('upload-dropzone'),
   filesInput: document.getElementById('issue-files-input'),
@@ -175,6 +190,8 @@ function readFileAsBase64(file) {
 const EMBEDDED_GOOGLE_WEB_CLIENT_ID = '';
 const DRIVE_SCOPE =
   'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
+const GEMINI_SCOPE =
+  'https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform';
 const DRIVE_ROOT_FOLDER = 'CDK Issue Monitor';
 const DRIVE_ATT_FOLDER = 'Attachments';
 const DRIVE_DB_FILE = 'cdk_issue_monitor_db.json';
@@ -204,6 +221,131 @@ const syncChannel =
     : null;
 
 let resolvedApiBase = null; // '' | 'http://localhost:8090' | 'http://localhost:8080' | 'gis_direct' | 'standalone'
+
+function scrubSequentialNumberPrefix(input = '') {
+  let s = String(input || '').trim();
+  const pattern =
+    /^(?:[-*•]\s*)?(?:(?:issue|ticket|item|bug|problem)\s*#?\s*\d+\s*[:.)\-–—]+\s*|#\s*\d+\s*[:.)\-–—]*\s*|\(\s*\d+\s*\)\s*[:.\-–—]*\s*|\[\s*\d+\s*\]\s*[:.\-–—]*\s*|\d+\s*(?:[.):\-–—]+)\s*)/i;
+  while (pattern.test(s)) {
+    s = s.replace(pattern, '').trimStart();
+  }
+  return s.trim();
+}
+
+function inferPlatformFromText(text = '', defaultPlatform = 'Website') {
+  const lower = String(text).toLowerCase();
+  if (/\b(mobile app|ios|android|iphone|ipad|phone app|push login)\b/.test(lower)) {
+    return 'Mobile App';
+  }
+  if (/\b(website|browser|chrome|safari|edge|desktop|web portal)\b/.test(lower)) {
+    return 'Website';
+  }
+  return defaultPlatform === 'Mobile App' ? 'Mobile App' : 'Website';
+}
+
+function deterministicSplitIssues(rawText = '', defaultPlatform = 'Website') {
+  const cleaned = String(rawText || '').trim();
+  if (!cleaned) return [];
+  const inlineNormalized = cleaned.replace(
+    /\s+(?=(?:(?:issue|ticket|item|bug)\s*#?\s*\d+\s*[:.)\-–—]|#\d+\s*[:.)\-–—]|\(\d+\)\s+|\[\d+\]\s+|\d+\s*[.):]\s+))/gi,
+    '\n'
+  );
+  let segments = inlineNormalized
+    .split(/\r?\n+/)
+    .map((l) => scrubSequentialNumberPrefix(l))
+    .filter(Boolean);
+  if (segments.length === 1) {
+    const proseParts = segments[0]
+      .split(/(?:;\s+|\.\s+(?=(?:also|additionally|secondly|thirdly|another issue|meanwhile|on the mobile app|on the website)\b))/i)
+      .map((p) => scrubSequentialNumberPrefix(p))
+      .filter(Boolean);
+    if (proseParts.length > 1) segments = proseParts;
+  }
+  return segments.map((desc) => {
+    const urlMatch = desc.match(/https?:\/\/[^\s)]+/i);
+    return {
+      description: desc,
+      platform: inferPlatformFromText(desc, defaultPlatform),
+      evidenceLink: urlMatch ? urlMatch[0] : '',
+    };
+  });
+}
+
+async function callGeminiWithBearer(rawText, defaultPlatform, bearerToken) {
+  if (!bearerToken) {
+    return deterministicSplitIssues(rawText, defaultPlatform);
+  }
+  const defPlat = defaultPlatform === 'Mobile App' ? 'Mobile App' : 'Website';
+  const systemPrompt = `You are an expert CDK dealership software issue triage parser.
+Split the user's input into separate, distinct issue tickets.
+1. Extract each distinct issue from paragraphs, bullet points, or sequentially numbered lists ("1. ... 2. ...", "1) ... 2) ...", "(1) ...", "#1: ...", "Issue 1 - ...").
+2. CRITICAL: Completely scrub all leading sequential numbers, bullets, and issue-index labels from every ticket description while preserving genuine technical numbers (like 404 or 2026).
+3. Set platform to "Mobile App" or "Website" (default "${defPlat}").
+4. Extract any URL tied to an issue into evidenceLink, or "".`;
+
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: [{ text: rawText }] }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          tickets: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                description: { type: 'STRING' },
+                platform: { type: 'STRING', enum: ['Website', 'Mobile App'] },
+                evidenceLink: { type: 'STRING' },
+              },
+              required: ['description', 'platform'],
+            },
+          },
+        },
+        required: ['tickets'],
+      },
+    },
+  });
+
+  for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body,
+      }
+    );
+    if (res.status === 404) continue;
+    if (res.ok) {
+      const data = await res.json();
+      const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const parsed = JSON.parse(rawJson);
+      const tickets = (parsed.tickets || [])
+        .map((t) => ({
+          description: scrubSequentialNumberPrefix(t.description),
+          platform:
+            t.platform === 'Mobile App'
+              ? 'Mobile App'
+              : t.platform === 'Website'
+                ? 'Website'
+                : defPlat,
+          evidenceLink: String(t.evidenceLink || '').trim(),
+        }))
+        .filter((t) => t.description.length > 0);
+      if (tickets.length > 0) return tickets;
+    }
+    const errJson = await res.json().catch(() => ({}));
+    throw new Error(errJson?.error?.message || `Gemini HTTP ${res.status}`);
+  }
+  return deterministicSplitIssues(rawText, defaultPlatform);
+}
 
 function readGisSession() {
   try {
@@ -259,6 +401,28 @@ function launchBrowserGisSignIn(clientId) {
       },
     });
     tokenClient.requestAccessToken({ prompt: '' });
+  });
+}
+
+function requestBrowserGeminiToken(clientId, emailHint = '') {
+  return new Promise((resolve, reject) => {
+    if (!clientId || !window.google?.accounts?.oauth2) {
+      resolve('');
+      return;
+    }
+    const tokenClient = window.google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: `${DRIVE_SCOPE} ${GEMINI_SCOPE}`,
+      hint: emailHint || undefined,
+      callback: (resp) => {
+        if (resp.error || !resp.access_token) {
+          reject(new Error(resp.error_description || resp.error || 'Gemini permission request canceled.'));
+          return;
+        }
+        resolve(resp.access_token);
+      },
+    });
+    tokenClient.requestAccessToken({ prompt: 'consent', hint: emailHint || undefined });
   });
 }
 
@@ -636,6 +800,99 @@ async function handleGisDirectApi(url, options = {}) {
     });
   }
 
+  if (url === '/api/issues/parse-multi' && method === 'POST') {
+    const gemToken = state.geminiAccessToken || session.accessToken || '';
+    const tickets = await callGeminiWithBearer(
+      body.rawText,
+      body.defaultPlatform,
+      gemToken
+    );
+    return { ok: true, tickets };
+  }
+
+  if (url === '/api/issues/batch' && method === 'POST') {
+    let createdIssues = [];
+    const res = await syncBrowserDirectWithGoogleDrive(
+      session,
+      async ({ store, token, attFolderId }) => {
+        const nowMs = Date.now();
+        const uploadedAtts = [];
+        for (const f of body.files || []) {
+          const binStr = atob(f.base64);
+          const bytes = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+          const b = `att_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+          const meta = JSON.stringify({
+            name: f.name,
+            mimeType: f.mimeType || 'application/octet-stream',
+            parents: [attFolderId],
+          });
+          const pre = new TextEncoder().encode(
+            `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: ${f.mimeType || 'application/octet-stream'}\r\n\r\n`
+          );
+          const post = new TextEncoder().encode(`\r\n--${b}--`);
+          const combined = new Uint8Array(pre.length + bytes.length + post.length);
+          combined.set(pre, 0);
+          combined.set(bytes, pre.length);
+          combined.set(post, pre.length + bytes.length);
+          const up = await fetch(
+            'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': `multipart/related; boundary=${b}`,
+              },
+              body: combined,
+            }
+          ).then((r) => r.json());
+          uploadedAtts.push({
+            id: crypto.randomUUID(),
+            name: f.name,
+            mimeType: f.mimeType || 'application/octet-stream',
+            size: bytes.length,
+            driveFileId: up.id || '',
+            webViewLink: up.webViewLink || `https://drive.google.com/file/d/${up.id}/view`,
+            uploadedAt: new Date(nowMs).toISOString(),
+          });
+        }
+
+        const maxNum = (store.issues || []).reduce(
+          (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
+          1000
+        );
+        let nextNum = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
+        createdIssues = [];
+        (body.tickets || []).forEach((t, idx) => {
+          const cleanDesc = scrubSequentialNumberPrefix(t.description);
+          if (!cleanDesc) return;
+          const stamp = new Date(nowMs + idx).toISOString();
+          const num = nextNum++;
+          createdIssues.push({
+            id: crypto.randomUUID(),
+            issueCode: `CDK-${num}`,
+            issueNumber: num,
+            platform: t.platform === 'Mobile App' ? 'Mobile App' : 'Website',
+            description: cleanDesc,
+            evidenceLink: String(t.evidenceLink || body.evidenceLink || '').trim(),
+            status: 'Open',
+            attachments: uploadedAtts,
+            notes: [],
+            createdByEmail: session.user?.email || '',
+            createdByName: session.user?.displayName || '',
+            createdAt: stamp,
+            updatedAt: stamp,
+            statusUpdatedAt: stamp,
+          });
+        });
+        store.nextIssueNumber = nextNum;
+        for (const c of createdIssues) store.issues.unshift(c);
+        return createdIssues[createdIssues.length - 1] || null;
+      }
+    );
+    return { ...res, createdIssues };
+  }
+
   const platformM = url.match(/^\/api\/issues\/([^/]+)\/platform$/);
   if (platformM) {
     const id = decodeURIComponent(platformM[1]);
@@ -684,7 +941,7 @@ async function handleGisDirectApi(url, options = {}) {
   return syncBrowserDirectWithGoogleDrive(session);
 }
 
-function handleStandaloneApi(url, options = {}) {
+async function handleStandaloneApi(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const body = options.body ? JSON.parse(options.body) : {};
   const store = readStandaloneStore();
@@ -705,6 +962,62 @@ function handleStandaloneApi(url, options = {}) {
   if (url === '/api/sync') {
     writeStandaloneStore(store);
     return { ok: true, ...store, syncedAt: store.lastSyncedAt };
+  }
+  if (url === '/api/issues/parse-multi' && method === 'POST') {
+    const tickets = await callGeminiWithBearer(
+      body.rawText,
+      body.defaultPlatform,
+      state.geminiAccessToken || ''
+    );
+    return { ok: true, tickets };
+  }
+  if (url === '/api/issues/batch' && method === 'POST') {
+    const nowMs = Date.now();
+    let nextNum = Number(store.nextIssueNumber || 1001);
+    const attachments = (body.files || []).map((f) => ({
+      id: crypto.randomUUID(),
+      name: f.name,
+      mimeType: f.mimeType || 'application/octet-stream',
+      size: Math.round(((f.base64 || '').length * 3) / 4),
+      driveFileId: '',
+      dataUrl: `data:${f.mimeType || 'application/octet-stream'};base64,${f.base64}`,
+      webViewLink: store.spreadsheetUrl,
+      uploadedAt: new Date(nowMs).toISOString(),
+    }));
+    const createdIssues = [];
+    (body.tickets || []).forEach((t, idx) => {
+      const cleanDesc = scrubSequentialNumberPrefix(t.description);
+      if (!cleanDesc) return;
+      const stamp = new Date(nowMs + idx).toISOString();
+      const num = nextNum++;
+      const created = {
+        id: crypto.randomUUID(),
+        issueCode: `CDK-${num}`,
+        issueNumber: num,
+        platform: t.platform === 'Mobile App' ? 'Mobile App' : 'Website',
+        description: cleanDesc,
+        evidenceLink: String(t.evidenceLink || body.evidenceLink || '').trim(),
+        status: 'Open',
+        attachments,
+        notes: [],
+        createdByEmail: store.user?.email || 'Google User',
+        createdByName: store.user?.displayName || 'Google User',
+        createdAt: stamp,
+        updatedAt: stamp,
+        statusUpdatedAt: stamp,
+      };
+      createdIssues.push(created);
+      store.issues.unshift(created);
+    });
+    store.nextIssueNumber = nextNum;
+    writeStandaloneStore(store);
+    return {
+      ok: true,
+      createdIssues,
+      issue: createdIssues[createdIssues.length - 1] || null,
+      ...store,
+      syncedAt: store.lastSyncedAt,
+    };
   }
   if (url === '/api/issues' && method === 'POST') {
     const now = new Date().toISOString();
@@ -826,6 +1139,12 @@ async function apiJson(url, options = {}) {
       url === '/api/sync'
     ) {
       return callGas('gasSyncAll');
+    }
+    if (url === '/api/issues/parse-multi' && method === 'POST') {
+      return callGas('gasParseMultiIssues', body.rawText, body.defaultPlatform);
+    }
+    if (url === '/api/issues/batch' && method === 'POST') {
+      return callGas('gasCreateBatchIssues', body);
     }
     if (url === '/api/issues' && method === 'POST') {
       return callGas('gasCreateIssue', body);
@@ -983,6 +1302,10 @@ async function handleGoogleSignIn() {
     showToast(
       `Signed in as ${data.user?.email || 'Google User'}. Spreadsheet ready in Google Drive!`
     );
+    if (!state.geminiGranted && !state.geminiPromptShown) {
+      state.geminiPromptShown = true;
+      openGeminiPermissionModal();
+    }
   } catch (err) {
     showToast(err.message || 'Google Sign-In could not complete.');
   } finally {
@@ -1000,10 +1323,238 @@ async function handleSignOut() {
     state.user = null;
     state.issues = [];
     state.selectedIssueId = null;
+    state.geminiGranted = false;
+    state.geminiAccessToken = '';
+    state.geminiPromptShown = false;
+    try {
+      localStorage.removeItem(GEMINI_GRANTED_KEY);
+    } catch {}
     renderAll();
     showToast('Signed out.');
   } catch (err) {
     showToast(err.message);
+  }
+}
+
+let pendingPermWaiters = [];
+
+function openGeminiPermissionModal() {
+  return new Promise((resolve) => {
+    const email = state.user?.email || 'your signed-in Gmail account';
+    if (els.geminiPermEmailLabel) {
+      els.geminiPermEmailLabel.textContent = email;
+    }
+    els.geminiPermModal?.classList.remove('hidden');
+    pendingPermWaiters.push(resolve);
+  });
+}
+
+function closeGeminiPermissionModal(resultBool) {
+  els.geminiPermModal?.classList.add('hidden');
+  const waiters = pendingPermWaiters.slice();
+  pendingPermWaiters = [];
+  for (const w of waiters) w(resultBool);
+}
+
+async function grantGeminiPermissionFlow() {
+  try {
+    const email = state.user?.email || '';
+    if (EMBEDDED_GOOGLE_WEB_CLIENT_ID && window.google?.accounts?.oauth2) {
+      const tok = await requestBrowserGeminiToken(EMBEDDED_GOOGLE_WEB_CLIENT_ID, email);
+      if (tok) {
+        state.geminiAccessToken = tok;
+      }
+    }
+    state.geminiGranted = true;
+    try {
+      localStorage.setItem(GEMINI_GRANTED_KEY, '1');
+    } catch {}
+    closeGeminiPermissionModal(true);
+    renderHeaderAndGate();
+    showToast(`Google Gemini permission active for ${email || 'signed-in Gmail account'}!`);
+    return true;
+  } catch (err) {
+    closeGeminiPermissionModal(false);
+    showToast(err.message || 'Google Gemini permission was not granted.');
+    return false;
+  }
+}
+
+function renderMultiIssuePreview() {
+  if (!els.multiIssuesPreviewList) return;
+  if (!state.parsedMultiDrafts.length) {
+    els.multiIssuesPreviewList.classList.add('hidden');
+    els.multiIssuesPreviewList.innerHTML = '';
+    if (els.parseCreateMultiBtn) {
+      els.parseCreateMultiBtn.querySelector('span').textContent =
+        'Parse & Create Separate Tickets';
+    }
+    return;
+  }
+
+  els.multiIssuesPreviewList.classList.remove('hidden');
+  if (els.parseCreateMultiBtn) {
+    els.parseCreateMultiBtn.querySelector('span').textContent =
+      `Create All ${state.parsedMultiDrafts.length} Separate Tickets`;
+  }
+
+  els.multiIssuesPreviewList.innerHTML = state.parsedMultiDrafts
+    .map(
+      (d, idx) => `
+      <div class="multi-preview-card">
+        <div class="multi-preview-top">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span class="issue-code">Ticket ${idx + 1}</span>
+            <button type="button" class="filter-chip ${d.platform === 'Website' ? 'active' : ''}" data-draft-plat="${idx}:Website">CDK Website</button>
+            <button type="button" class="filter-chip ${d.platform === 'Mobile App' ? 'active' : ''}" data-draft-plat="${idx}:Mobile App">CDK Mobile App</button>
+          </div>
+          <button type="button" class="remove-file-btn" data-remove-draft="${idx}" aria-label="Remove Ticket ${idx + 1}">✕</button>
+        </div>
+        <div style="font-size: 0.88rem; color: var(--ink-strong);">${escapeHtml(d.description)}</div>
+      </div>
+    `
+    )
+    .join('');
+}
+
+async function ensureGeminiPermissionBeforeParse() {
+  if (state.geminiGranted) return true;
+  return openGeminiPermissionModal();
+}
+
+async function handlePreviewMultiIssues() {
+  const rawText = (els.multiIssuesInput?.value || '').trim();
+  if (!rawText) {
+    els.multiIssuesInput?.focus();
+    showToast('Enter multiple issues or a sequentially numbered list first.');
+    return;
+  }
+  const okPerm = await ensureGeminiPermissionBeforeParse();
+  if (!okPerm) return;
+
+  const defaultPlatform = els.platformRadioMobile.checked ? 'Mobile App' : 'Website';
+  try {
+    els.previewMultiIssuesBtn.disabled = true;
+    els.previewMultiIssuesBtn.textContent = 'Parsing with Gemini…';
+    const res = await apiJson('/api/issues/parse-multi', {
+      method: 'POST',
+      body: JSON.stringify({
+        rawText,
+        defaultPlatform,
+        geminiAccessToken: state.geminiAccessToken || '',
+      }),
+    });
+    state.parsedMultiDrafts = (res.tickets || []).map((t) => ({
+      description: scrubSequentialNumberPrefix(t.description),
+      platform: t.platform === 'Mobile App' ? 'Mobile App' : 'Website',
+      evidenceLink: t.evidenceLink || '',
+    }));
+    renderMultiIssuePreview();
+    showToast(
+      `Parsed ${state.parsedMultiDrafts.length} separate tickets (separator numbers scrubbed)!`
+    );
+  } catch (err) {
+    showToast(err.message || 'Failed to parse issues.');
+  } finally {
+    els.previewMultiIssuesBtn.disabled = false;
+    els.previewMultiIssuesBtn.textContent = 'Preview Split Tickets';
+  }
+}
+
+async function handleParseAndCreateMultiIssues() {
+  const rawText = (els.multiIssuesInput?.value || '').trim();
+  if (!rawText && !state.parsedMultiDrafts.length) {
+    els.multiIssuesInput?.focus();
+    showToast('Describe multiple issues or enter sequentially numbered issues first.');
+    return;
+  }
+  const okPerm = await ensureGeminiPermissionBeforeParse();
+  if (!okPerm) return;
+
+  const defaultPlatform = els.platformRadioMobile.checked ? 'Mobile App' : 'Website';
+  const evidenceLink = els.evidenceLinkInput.value.trim();
+  if (evidenceLink && !/^https?:\/\//i.test(evidenceLink)) {
+    els.evidenceLinkInput.focus();
+    showToast('Evidence link should start with http:// or https://');
+    return;
+  }
+
+  try {
+    els.parseCreateMultiBtn.disabled = true;
+    els.parseCreateMultiBtn.querySelector('span').textContent =
+      'Parsing & Saving Separate Tickets…';
+    setSyncIndicator('syncing', 'Splitting & syncing tickets to Google Drive…');
+
+    let drafts = state.parsedMultiDrafts;
+    if (!drafts.length) {
+      const parsedRes = await apiJson('/api/issues/parse-multi', {
+        method: 'POST',
+        body: JSON.stringify({
+          rawText,
+          defaultPlatform,
+          geminiAccessToken: state.geminiAccessToken || '',
+        }),
+      });
+      drafts = (parsedRes.tickets || []).map((t) => ({
+        description: scrubSequentialNumberPrefix(t.description),
+        platform: t.platform === 'Mobile App' ? 'Mobile App' : 'Website',
+        evidenceLink: t.evidenceLink || '',
+      }));
+    }
+
+    if (!drafts.length) {
+      throw new Error('No separate issues could be parsed from the text.');
+    }
+
+    const batchRes = await apiJson('/api/issues/batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        tickets: drafts,
+        evidenceLink,
+        files: state.stagedFiles.map((f) => ({
+          name: f.name,
+          mimeType: f.mimeType,
+          base64: f.base64,
+        })),
+      }),
+    });
+
+    const createdList = batchRes.createdIssues || (batchRes.issue ? [batchRes.issue] : []);
+    const lastPlat =
+      createdList.length > 0
+        ? createdList[createdList.length - 1].platform
+        : defaultPlatform;
+
+    els.multiIssuesInput.value = '';
+    els.evidenceLinkInput.value = '';
+    state.parsedMultiDrafts = [];
+    renderMultiIssuePreview();
+    state.userChangedPlatformInDraft = false;
+    setReportPlatformSelection(lastPlat);
+    state.stagedFiles = [];
+    els.filesInput.value = '';
+    renderStagedFiles();
+
+    state.selectedIssueId = batchRes.issue?.id || state.selectedIssueId;
+    applyServerState(batchRes);
+    setSyncIndicator('ok', 'Synced • Just now');
+
+    const count = createdList.length || drafts.length;
+    showToast(
+      `Created ${count} separate ${count === 1 ? 'ticket' : 'tickets'} & synced to Google Drive!`,
+      'View Issues',
+      () => {
+        state.selectedIssueId = batchRes.issue?.id || state.selectedIssueId;
+        state.mobileDetailOpen = true;
+        switchPage('issues');
+      }
+    );
+  } catch (err) {
+    setSyncIndicator('error', 'Save error');
+    showToast(err.message || 'Failed to create separate tickets.');
+  } finally {
+    els.parseCreateMultiBtn.disabled = false;
+    renderMultiIssuePreview();
   }
 }
 
@@ -1069,11 +1620,17 @@ async function handleReportIssueSubmit(e) {
   e.preventDefault();
   const platform = els.platformRadioMobile.checked ? 'Mobile App' : 'Website';
   const description = els.descriptionInput.value.trim();
+  const multiRaw = (els.multiIssuesInput?.value || '').trim();
   const evidenceLink = els.evidenceLinkInput.value.trim();
+
+  if (!description && multiRaw) {
+    await handleParseAndCreateMultiIssues();
+    return;
+  }
 
   if (!description) {
     els.descriptionInput.focus();
-    showToast('Please enter a description of the issue.');
+    showToast('Please enter a description of the issue (or use the Multi-Issue Gemini field).');
     return;
   }
 
@@ -1346,6 +1903,12 @@ function renderHeaderAndGate() {
     els.openSheetBtn.classList.remove('hidden');
   } else {
     els.openSheetBtn.classList.add('hidden');
+  }
+
+  if (els.geminiPermBadge && els.grantGeminiPermBtn) {
+    els.geminiPermBadge.classList.toggle('hidden', !state.geminiGranted);
+    els.geminiPermBadge.textContent = `✓ Gemini Connected (${email})`;
+    els.grantGeminiPermBtn.classList.toggle('hidden', state.geminiGranted);
   }
 
   els.pageReport.classList.toggle('hidden', state.activePage !== 'report');
@@ -1757,6 +2320,47 @@ els.stagedFilesContainer.addEventListener('click', (e) => {
 
 els.reportForm.addEventListener('submit', handleReportIssueSubmit);
 
+els.grantGeminiPermBtn?.addEventListener('click', () => {
+  openGeminiPermissionModal();
+});
+els.geminiPermCancelBtn?.addEventListener('click', () => {
+  closeGeminiPermissionModal(false);
+});
+els.geminiPermAllowBtn?.addEventListener('click', () => {
+  grantGeminiPermissionFlow();
+});
+els.geminiPermModal?.addEventListener('click', (e) => {
+  if (e.target === els.geminiPermModal) {
+    closeGeminiPermissionModal(false);
+  }
+});
+els.multiIssuesInput?.addEventListener('input', () => {
+  if (state.parsedMultiDrafts.length > 0) {
+    state.parsedMultiDrafts = [];
+    renderMultiIssuePreview();
+  }
+});
+els.previewMultiIssuesBtn?.addEventListener('click', handlePreviewMultiIssues);
+els.parseCreateMultiBtn?.addEventListener('click', handleParseAndCreateMultiIssues);
+els.multiIssuesPreviewList?.addEventListener('click', (e) => {
+  const platBtn = e.target.closest('[data-draft-plat]');
+  if (platBtn) {
+    const [idxStr, plat] = platBtn.getAttribute('data-draft-plat').split(':');
+    const idx = Number(idxStr);
+    if (state.parsedMultiDrafts[idx]) {
+      state.parsedMultiDrafts[idx].platform = plat;
+      renderMultiIssuePreview();
+    }
+    return;
+  }
+  const remBtn = e.target.closest('[data-remove-draft]');
+  if (remBtn) {
+    const idx = Number(remBtn.getAttribute('data-remove-draft'));
+    state.parsedMultiDrafts.splice(idx, 1);
+    renderMultiIssuePreview();
+  }
+});
+
 els.searchInput.addEventListener('input', () => {
   state.searchQuery = els.searchInput.value;
   renderIssuesPage();
@@ -1804,6 +2408,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const savedLastPlat = localStorage.getItem(LAST_PLATFORM_KEY);
     if (savedLastPlat === 'Mobile App' || savedLastPlat === 'Website') {
       setReportPlatformSelection(savedLastPlat);
+    }
+    if (localStorage.getItem(GEMINI_GRANTED_KEY) === '1') {
+      state.geminiGranted = true;
     }
   } catch {}
   syncOnAppOpenOrResume(true);

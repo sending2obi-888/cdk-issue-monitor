@@ -725,6 +725,100 @@ body {
   cursor: not-allowed;
 }
 
+.compact-btn {
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
+/* Multi-Issue Google Gemini Box & Permission Modal */
+.gemini-multi-box {
+  background: hsla(213, 92%, 96%, 0.65);
+  border: 1.5px solid hsla(213, 84%, 42%, 0.28);
+  border-radius: var(--radius-md);
+  padding: 18px;
+}
+
+.gemini-multi-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.gemini-perm-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.gemini-perm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--status-resolved-bg);
+  color: var(--status-resolved-ink);
+  font-size: 0.77rem;
+  font-weight: 700;
+  border: 1px solid hsla(152, 70%, 36%, 0.3);
+}
+
+.gemini-multi-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.multi-preview-list {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.multi-preview-card {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.multi-preview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.perm-modal-card {
+  max-width: 460px;
+  width: 100%;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  box-shadow: var(--shadow-lg);
+  border: 1px solid var(--border-subtle);
+}
+
+.perm-scope-box {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+
 /* ============================================================================
    Page 2: Search & View Issues
    ============================================================================ */

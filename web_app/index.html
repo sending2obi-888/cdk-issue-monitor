@@ -205,14 +205,50 @@
           <!-- Field 2: Description of the Issue -->
           <div class="field-group">
             <label for="issue-description-input" class="field-label">
-              2. Description of the Issue
+              2. Description of the Issue (Single Ticket)
             </label>
             <textarea
               id="issue-description-input"
               class="textarea-input"
               placeholder="Describe what happened, which CDK screen or workflow is affected, any error messages shown, and steps to reproduce..."
-              required
             ></textarea>
+          </div>
+
+          <!-- Multi-Issue Bulk Input (Google Gemini) -->
+          <div class="field-group gemini-multi-box" aria-labelledby="gemini-multi-heading">
+            <div class="gemini-multi-header">
+              <div>
+                <span id="gemini-multi-heading" class="field-label" style="margin-bottom: 2px;">
+                  ✨ Multi-Issue Bulk Input (Google Gemini)
+                </span>
+                <span class="field-hint" style="margin-top: 0;">
+                  Describe multiple issues in one block or enter sequentially numbered issues (e.g., <code>1. ... 2. ... 3. ...</code>). Google Gemini uses OAuth tokens from your signed-in Gmail account to split them into separate tickets and scrubs all leading issue numbers.
+                </span>
+              </div>
+              <div class="gemini-perm-controls">
+                <span id="gemini-perm-badge" class="gemini-perm-badge hidden">✓ Gemini Connected</span>
+                <button type="button" id="grant-gemini-perm-btn" class="secondary-btn compact-btn">
+                  🔓 Grant Gemini Permission
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              id="multi-issues-input"
+              class="textarea-input"
+              placeholder="Example:&#10;1. Service lane RO lookup freezes for 30s on CDK Website&#10;2. Mobile App push login loops back to sign-in screen&#10;3. Parts invoice PDF export throws 500 error"
+            ></textarea>
+
+            <div class="gemini-multi-actions">
+              <button type="button" id="preview-multi-issues-btn" class="secondary-btn">
+                Preview Split Tickets
+              </button>
+              <button type="button" id="parse-create-multi-btn" class="primary-btn">
+                <span>Parse &amp; Create Separate Tickets</span>
+              </button>
+            </div>
+
+            <div id="multi-issues-preview-list" class="multi-preview-list hidden"></div>
           </div>
 
           <!-- Field 3: Link to Evidence of the Issue -->
@@ -361,6 +397,29 @@
         <span id="lightbox-filename"></span>
         <a id="lightbox-drive-link" href="#" target="_blank" rel="noopener noreferrer">Open in Google Drive ↗</a>
         <button type="button" id="lightbox-close-btn" class="toast-action-btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Gemini OAuth Permission Modal -->
+  <div id="gemini-perm-modal" class="lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gemini-perm-modal-title">
+    <div class="perm-modal-card">
+      <h2 id="gemini-perm-modal-title" style="margin: 0 0 8px; font-size: 1.15rem; color: var(--ink-strong);">
+        Allow Google Gemini Ticket Parsing?
+      </h2>
+      <p style="margin: 0 0 12px; font-size: 0.9rem; color: var(--ink-body);">
+        To parse multi-issue descriptions and sequentially numbered lists into separate tickets, CDK Issue Monitor requests Google Gemini permission for <strong id="gemini-perm-email-label">your signed-in Gmail account</strong>.
+      </p>
+      <div class="perm-scope-box">
+        <strong style="display: block; margin-bottom: 4px; font-size: 0.82rem; color: var(--ink-strong);">Permissions Requested:</strong>
+        <ul style="margin: 0; padding-left: 18px; font-size: 0.8rem; color: var(--ink-muted);">
+          <li>Google Gemini / Generative Language API (uses OAuth tokens from your signed-in Gmail account — zero API keys needed)</li>
+          <li>Google Cloud Platform OAuth scope for Gemini model invocation</li>
+        </ul>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px;">
+        <button type="button" id="gemini-perm-cancel-btn" class="secondary-btn">Not Now</button>
+        <button type="button" id="gemini-perm-allow-btn" class="primary-btn">Allow Gemini Access</button>
       </div>
     </div>
   </div>

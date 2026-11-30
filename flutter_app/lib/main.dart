@@ -69,6 +69,125 @@ class _HomeShell extends StatefulWidget {
 class _HomeShellState extends State<_HomeShell> {
   int _selectedIndex = 0; // 0 = Report Issue, 1 = Search & View Issues
   String? _jumpToIssueId;
+  bool _permissionDialogOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    CdkSyncService.instance.addListener(_maybePromptGeminiPermission);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _maybePromptGeminiPermission();
+    });
+  }
+
+  @override
+  void dispose() {
+    CdkSyncService.instance.removeListener(_maybePromptGeminiPermission);
+    super.dispose();
+  }
+
+  void _maybePromptGeminiPermission() {
+    final svc = CdkSyncService.instance;
+    if (!mounted ||
+        _permissionDialogOpen ||
+        !svc.shouldShowStartupGeminiPermissionPrompt) {
+      return;
+    }
+    _permissionDialogOpen = true;
+    svc.markGeminiPromptShown();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        _permissionDialogOpen = false;
+        return;
+      }
+      _showGeminiPermissionDialog(context);
+    });
+  }
+
+  Future<void> _showGeminiPermissionDialog(BuildContext context) async {
+    final svc = CdkSyncService.instance;
+    final cs = Theme.of(context).colorScheme;
+    final emailLabel =
+        svc.userEmail.isNotEmpty ? svc.userEmail : 'your signed-in Gmail account';
+
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogCtx) {
+          return AlertDialog(
+            icon: Icon(Icons.auto_awesome_rounded, color: cs.primary, size: 32),
+            title: const Text('Allow Google Gemini Ticket Parsing?'),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'To parse multi-issue descriptions and sequentially numbered lists into separate tickets, CDK Issue Monitor requests Google Gemini permission for $emailLabel.',
+                    style: const TextStyle(height: 1.45),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: cs.outlineVariant),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Permissions Requested:',
+                          style: Theme.of(dialogCtx)
+                              .textTheme
+                              .labelLarge
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          '• Google Gemini / Generative Language API (uses OAuth tokens from your signed-in Gmail account — no API keys needed)\n'
+                          '• Google Cloud Platform OAuth scope for Gemini model invocation',
+                          style: TextStyle(fontSize: 12.5, height: 1.45),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(),
+                child: const Text('Not Now'),
+              ),
+              FilledButton.icon(
+                onPressed: () async {
+                  Navigator.of(dialogCtx).pop();
+                  final ok = await svc.requestGeminiPermission();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        ok
+                            ? 'Google Gemini permission granted for ${svc.userEmail}!'
+                            : 'Gemini permission was not granted yet. You can grant it anytime on the Report Issue page.',
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.verified_user_outlined, size: 18),
+                label: const Text('Allow Gemini Access'),
+              ),
+            ],
+          );
+        },
+      );
+    } finally {
+      _permissionDialogOpen = false;
+    }
+  }
 
   Future<void> _openSpreadsheet(String url) async {
     final uri = Uri.tryParse(url);
@@ -120,6 +239,12 @@ class _HomeShellState extends State<_HomeShell> {
             ),
             actions: [
               if (svc.signedIn) ...[
+                if (!svc.geminiPermissionGranted)
+                  IconButton(
+                    tooltip: 'Grant Google Gemini Permission (${svc.userEmail})',
+                    onPressed: () => _showGeminiPermissionDialog(context),
+                    icon: Icon(Icons.auto_awesome_outlined, color: cs.primary),
+                  ),
                 if (svc.spreadsheetUrl.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
@@ -145,7 +270,11 @@ class _HomeShellState extends State<_HomeShell> {
                   child: PopupMenuButton<String>(
                     tooltip: svc.userEmail,
                     onSelected: (v) {
-                      if (v == 'signout') svc.signOut();
+                      if (v == 'gemini_perm') {
+                        _showGeminiPermissionDialog(context);
+                      } else if (v == 'signout') {
+                        svc.signOut();
+                      }
                     },
                     child: Chip(
                       avatar: CircleAvatar(
@@ -167,8 +296,30 @@ class _HomeShellState extends State<_HomeShell> {
                         ),
                       ),
                     ),
-                    itemBuilder: (_) => const [
+                    itemBuilder: (_) => [
                       PopupMenuItem<String>(
+                        value: 'gemini_perm',
+                        child: Row(
+                          children: [
+                            Icon(
+                              svc.geminiPermissionGranted
+                                  ? Icons.verified_rounded
+                                  : Icons.auto_awesome_rounded,
+                              size: 18,
+                              color: svc.geminiPermissionGranted
+                                  ? Colors.green
+                                  : cs.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              svc.geminiPermissionGranted
+                                  ? 'Gemini Connected'
+                                  : 'Grant Gemini Permission',
+                            ),
+                          ],
+                        ),
+                      ),
+                      const PopupMenuItem<String>(
                         value: 'signout',
                         child: Text('Sign out'),
                       ),
