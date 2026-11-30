@@ -181,6 +181,8 @@ class CdkIssue {
 
   CdkIssue copyWith({
     String? platform,
+    String? description,
+    String? evidenceLink,
     String? status,
     List<IssueAttachment>? attachments,
     List<IssueNote>? notes,
@@ -192,8 +194,8 @@ class CdkIssue {
       issueCode: issueCode,
       issueNumber: issueNumber,
       platform: platform ?? this.platform,
-      description: description,
-      evidenceLink: evidenceLink,
+      description: description ?? this.description,
+      evidenceLink: evidenceLink ?? this.evidenceLink,
       status: status ?? this.status,
       attachments: attachments ?? this.attachments,
       notes: notes ?? this.notes,

@@ -15,6 +15,7 @@ const state = {
   insightsPlatformScope: 'All Platforms',
   insightsIncludeResolved: false,
   selectedIssueId: null,
+  editingDescIssueId: null,
   mobileDetailOpen: false,
   searchQuery: '',
   platformFilter: 'All',
@@ -1165,6 +1166,20 @@ async function handleGisDirectApi(url, options = {}) {
     return { ...res, createdIssues };
   }
 
+  const descriptionM = url.match(/^\/api\/issues\/([^/]+)\/description$/);
+  if (descriptionM) {
+    const id = decodeURIComponent(descriptionM[1]);
+    const cleanDesc = String(body.description || '').trim();
+    if (!cleanDesc) throw new Error('Issue description cannot be empty.');
+    return syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
+      const t = store.issues.find((i) => i.id === id);
+      if (!t) throw new Error('Issue not found.');
+      t.description = cleanDesc;
+      t.updatedAt = new Date().toISOString();
+      return t;
+    });
+  }
+
   const platformM = url.match(/^\/api\/issues\/([^/]+)\/platform$/);
   if (platformM) {
     const id = decodeURIComponent(platformM[1]);
@@ -1349,6 +1364,19 @@ async function handleStandaloneApi(url, options = {}) {
     return { ok: true, issue: created, ...store, syncedAt: store.lastSyncedAt };
   }
 
+  const descriptionMatch = url.match(/^\/api\/issues\/([^/]+)\/description$/);
+  if (descriptionMatch) {
+    const id = decodeURIComponent(descriptionMatch[1]);
+    const cleanDesc = String(body.description || '').trim();
+    if (!cleanDesc) throw new Error('Issue description cannot be empty.');
+    const target = store.issues.find((i) => i.id === id);
+    if (!target) throw new Error('Issue not found.');
+    target.description = cleanDesc;
+    target.updatedAt = new Date().toISOString();
+    writeStandaloneStore(store);
+    return { ok: true, issue: target, ...store, syncedAt: store.lastSyncedAt };
+  }
+
   const platformMatch = url.match(/^\/api\/issues\/([^/]+)\/platform$/);
   if (platformMatch) {
     const id = decodeURIComponent(platformMatch[1]);
@@ -1446,6 +1474,14 @@ async function apiJson(url, options = {}) {
     }
     if (url === '/api/issues' && method === 'POST') {
       return callGas('gasCreateIssue', body);
+    }
+    const descriptionM = url.match(/^\/api\/issues\/([^/]+)\/description$/);
+    if (descriptionM) {
+      return callGas(
+        'gasUpdateIssueDescription',
+        decodeURIComponent(descriptionM[1]),
+        body.description
+      );
     }
     const platformM = url.match(/^\/api\/issues\/([^/]+)\/platform$/);
     if (platformM) {
@@ -2029,6 +2065,45 @@ async function handlePlatformChange(issueId, newPlatform) {
   }
 }
 
+async function handleDescriptionChange(issueId, descInputEl, saveBtnEl) {
+  const target = state.issues.find((i) => i.id === issueId);
+  if (!target) return;
+  const cleanDesc = descInputEl.value.trim();
+  if (!cleanDesc) {
+    descInputEl.focus();
+    showToast('Issue description cannot be empty.');
+    return;
+  }
+  if (cleanDesc === target.description) {
+    state.editingDescIssueId = null;
+    renderIssuesPage();
+    return;
+  }
+
+  const prevDesc = target.description;
+  target.description = cleanDesc;
+  target.updatedAt = new Date().toISOString();
+  state.editingDescIssueId = null;
+  renderIssuesPage();
+  setSyncIndicator('syncing', 'Syncing updated description to Drive & Sheet…');
+
+  try {
+    if (saveBtnEl) saveBtnEl.disabled = true;
+    const res = await apiJson(`/api/issues/${encodeURIComponent(issueId)}/description`, {
+      method: 'PATCH',
+      body: JSON.stringify({ description: cleanDesc }),
+    });
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast(`${target.issueCode} description updated & synced to Google Drive!`);
+  } catch (err) {
+    target.description = prevDesc;
+    renderIssuesPage();
+    setSyncIndicator('error', 'Sync error');
+    showToast(err.message);
+  }
+}
+
 async function handleStatusChange(issueId, newStatus) {
   const target = state.issues.find((i) => i.id === issueId);
   if (!target || target.status === newStatus) return;
@@ -2472,8 +2547,27 @@ function renderIssueDetail(issue) {
     </div>
 
     <div class="detail-section">
-      <h3 class="detail-section-title">Issue Description</h3>
-      <p class="detail-description-box">${escapeHtml(issue.description)}</p>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
+        <h3 class="detail-section-title" style="margin-bottom:0;">Issue Description</h3>
+        ${
+          state.editingDescIssueId !== issue.id
+            ? `<button type="button" id="detail-edit-desc-btn" class="secondary-btn compact-btn">✏️ Edit Description</button>`
+            : ''
+        }
+      </div>
+      ${
+        state.editingDescIssueId === issue.id
+          ? `
+            <div class="note-composer">
+              <textarea id="detail-edit-desc-input" class="textarea-input">${escapeHtml(issue.description)}</textarea>
+              <div class="note-composer-actions" style="justify-content:flex-end;gap:8px;">
+                <button type="button" id="detail-cancel-desc-btn" class="secondary-btn compact-btn">Cancel</button>
+                <button type="button" id="detail-save-desc-btn" class="primary-btn compact-btn">Save Description</button>
+              </div>
+            </div>
+          `
+          : `<p class="detail-description-box">${escapeHtml(issue.description)}</p>`
+      }
     </div>
 
     ${evidenceHtml}
@@ -2513,6 +2607,34 @@ function renderIssueDetail(issue) {
   `;
 
   // Wire detail interactive handlers
+  const editDescBtn = document.getElementById('detail-edit-desc-btn');
+  if (editDescBtn) {
+    editDescBtn.addEventListener('click', () => {
+      state.editingDescIssueId = issue.id;
+      renderIssuesPage();
+      document.getElementById('detail-edit-desc-input')?.focus();
+    });
+  }
+  const cancelDescBtn = document.getElementById('detail-cancel-desc-btn');
+  if (cancelDescBtn) {
+    cancelDescBtn.addEventListener('click', () => {
+      state.editingDescIssueId = null;
+      renderIssuesPage();
+    });
+  }
+  const saveDescBtn = document.getElementById('detail-save-desc-btn');
+  const editDescInput = document.getElementById('detail-edit-desc-input');
+  if (saveDescBtn && editDescInput) {
+    saveDescBtn.addEventListener('click', () =>
+      handleDescriptionChange(issue.id, editDescInput, saveDescBtn)
+    );
+    editDescInput.addEventListener('keydown', (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+        ev.preventDefault();
+        handleDescriptionChange(issue.id, editDescInput, saveDescBtn);
+      }
+    });
+  }
   els.issueDetailContent
     .querySelectorAll('[data-change-platform]')
     .forEach((btn) => {
@@ -2939,7 +3061,11 @@ els.statusFilterBar.addEventListener('click', (e) => {
 els.issuesListPane.addEventListener('click', (e) => {
   const card = e.target.closest('[data-select-issue]');
   if (!card) return;
-  state.selectedIssueId = card.getAttribute('data-select-issue');
+  const nextId = card.getAttribute('data-select-issue');
+  if (state.selectedIssueId !== nextId) {
+    state.editingDescIssueId = null;
+  }
+  state.selectedIssueId = nextId;
   state.mobileDetailOpen = true;
   renderIssuesPage();
 });

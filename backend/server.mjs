@@ -9,6 +9,7 @@ import {
   deleteIssueLocal,
   getIssueById,
   listAllIssues,
+  updateIssueDescriptionLocal,
   updateIssuePlatformLocal,
   updateIssueStatusLocal,
 } from './db.mjs';
@@ -775,9 +776,9 @@ Analyze the reported CDK CRM issues and return:
       return;
     }
 
-    // 8. Issue-specific routes: Platform update, Status update, Note addition, Attachment addition, Delete
+    // 8. Issue-specific routes: Description update, Platform update, Status update, Note addition, Attachment addition, Delete
     const issueRouteMatch = pathname.match(
-      /^\/api\/issues\/([a-zA-Z0-9_-]+)(?:\/(status|platform|notes|attachments))?$/
+      /^\/api\/issues\/([a-zA-Z0-9_-]+)(?:\/(status|platform|description|notes|attachments))?$/
     );
     if (issueRouteMatch) {
       const issueId = issueRouteMatch[1];
@@ -790,6 +791,30 @@ Analyze the reported CDK CRM issues and return:
           return;
         }
         sendJson(res, 200, { ok: true, issue });
+        return;
+      }
+
+      if ((req.method === 'PATCH' || req.method === 'POST') && subAction === 'description') {
+        const body = await readJsonBody(req);
+        const cleanDesc = String(body.description || '').trim();
+        if (!cleanDesc) {
+          sendJson(res, 400, { ok: false, error: 'Issue description cannot be empty.' });
+          return;
+        }
+        const updated = updateIssueDescriptionLocal(issueId, cleanDesc);
+        if (!updated) {
+          sendJson(res, 404, { ok: false, error: 'Issue not found.' });
+          return;
+        }
+        const syncRes = await syncAllWithGoogleDrive({ bearerToken: bearer });
+        const status = await getAuthAndSyncStatus();
+        sendJson(res, 200, {
+          ok: true,
+          issue: getIssueById(issueId),
+          issues: listAllIssues(),
+          sync: syncRes,
+          ...status,
+        });
         return;
       }
 

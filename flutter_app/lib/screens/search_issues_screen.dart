@@ -19,12 +19,15 @@ class SearchIssuesScreen extends StatefulWidget {
 class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
   final _searchCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
+  final _editDescCtrl = TextEditingController();
 
   String _platformFilter = 'All';
   String _statusFilter = 'All';
   String? _selectedIssueId;
+  String? _editingDescIssueId;
   bool _mobileDetailOpen = false;
   bool _savingNote = false;
+  bool _savingDesc = false;
 
   @override
   void initState() {
@@ -42,6 +45,7 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
         widget.initialSelectedIssueId != oldWidget.initialSelectedIssueId) {
       setState(() {
         _selectedIssueId = widget.initialSelectedIssueId;
+        _editingDescIssueId = null;
         _mobileDetailOpen = true;
       });
     }
@@ -51,6 +55,7 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
   void dispose() {
     _searchCtrl.dispose();
     _noteCtrl.dispose();
+    _editDescCtrl.dispose();
     super.dispose();
   }
 
@@ -144,6 +149,41 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
       );
     } finally {
       if (mounted) setState(() => _savingNote = false);
+    }
+  }
+
+  Future<void> _saveEditedDescription(CdkIssue issue) async {
+    final nextDesc = _editDescCtrl.text.trim();
+    if (nextDesc.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Issue description cannot be empty.')),
+      );
+      return;
+    }
+    if (nextDesc == issue.description) {
+      setState(() => _editingDescIssueId = null);
+      return;
+    }
+
+    setState(() => _savingDesc = true);
+    try {
+      await CdkSyncService.instance.updateIssueDescription(issue.id, nextDesc);
+      if (!mounted) return;
+      setState(() => _editingDescIssueId = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${issue.issueCode} description updated & synced to Google Drive and Sheet!',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to update description: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _savingDesc = false);
     }
   }
 
@@ -314,6 +354,9 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
         return InkWell(
           borderRadius: BorderRadius.circular(12),
           onTap: () => setState(() {
+            if (_selectedIssueId != item.id) {
+              _editingDescIssueId = null;
+            }
             _selectedIssueId = item.id;
             _mobileDetailOpen = true;
           }),
@@ -520,20 +563,83 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
             ),
             const Divider(height: 28),
 
-            Text(
-              'ISSUE DESCRIPTION',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.6,
-                color: cs.onSurfaceVariant,
-              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'ISSUE DESCRIPTION',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                if (_editingDescIssueId != issue.id)
+                  TextButton.icon(
+                    onPressed: () {
+                      setState(() {
+                        _editingDescIssueId = issue.id;
+                        _editDescCtrl.text = issue.description;
+                      });
+                    },
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: const Text('Edit Description'),
+                  ),
+              ],
             ),
             const SizedBox(height: 8),
-            SelectableText(
-              issue.description,
-              style: const TextStyle(fontSize: 15, height: 1.5),
-            ),
+            if (_editingDescIssueId == issue.id)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  TextField(
+                    controller: _editDescCtrl,
+                    minLines: 3,
+                    maxLines: 8,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      hintText: 'Update the issue description...',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton(
+                        onPressed: _savingDesc
+                            ? null
+                            : () => setState(() => _editingDescIssueId = null),
+                        child: const Text('Cancel'),
+                      ),
+                      FilledButton.icon(
+                        onPressed: _savingDesc
+                            ? null
+                            : () => _saveEditedDescription(issue),
+                        icon: _savingDesc
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.check_rounded, size: 17),
+                        label: Text(
+                            _savingDesc ? 'Saving…' : 'Save Description'),
+                      ),
+                    ],
+                  ),
+                ],
+              )
+            else
+              SelectableText(
+                issue.description,
+                style: const TextStyle(fontSize: 15, height: 1.5),
+              ),
 
             if (issue.evidenceLink.isNotEmpty) ...[
               const Divider(height: 28),

@@ -116,4 +116,30 @@ void main() {
     expect(find.text('Preston Automotive Group • Multi-Rooftop CRM'), findsOneWidget);
     expect(find.text('Analyze Issues with Gemini'), findsWidgets);
   });
+
+  test('CdkIssue.copyWith updates issue description after submission while preserving metadata', () {
+    const original = CdkIssue(
+      id: 'iss_1',
+      issueCode: 'CDK-1001',
+      issueNumber: 1001,
+      platform: 'Website',
+      description: 'Original description',
+      evidenceLink: 'https://example.com',
+      status: 'Open',
+      attachments: <IssueAttachment>[],
+      notes: <IssueNote>[],
+      createdByEmail: 'sending2obi@gmail.com',
+      createdByName: 'Obi',
+      createdAt: '2026-11-30T01:00:00Z',
+      updatedAt: '2026-11-30T01:00:00Z',
+      statusUpdatedAt: '2026-11-30T01:00:00Z',
+    );
+    final updated = original.copyWith(
+      description: 'Updated description with exact steps to reproduce',
+      updatedAt: '2026-11-30T02:25:00Z',
+    );
+    expect(updated.issueCode, 'CDK-1001');
+    expect(updated.description, 'Updated description with exact steps to reproduce');
+    expect(updated.updatedAt, '2026-11-30T02:25:00Z');
+  });
 }

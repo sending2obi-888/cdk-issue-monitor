@@ -1242,6 +1242,46 @@ class CdkSyncService extends ChangeNotifier {
     }
   }
 
+  Future<void> updateIssueDescription(
+    String issueId,
+    String newDescription,
+  ) async {
+    final clean = newDescription.trim();
+    if (clean.isEmpty) {
+      throw Exception('Issue description cannot be empty.');
+    }
+    final idx = _issues.indexWhere((i) => i.id == issueId);
+    if (idx < 0 || _issues[idx].description == clean) return;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    _issues[idx] = _issues[idx].copyWith(
+      description: clean,
+      updatedAt: nowIso,
+    );
+    await _saveAndroidLocalStore();
+    notifyListeners();
+
+    if (!kIsWeb && _accessToken.isNotEmpty) {
+      await syncOnAppOpen(pushAfterMerge: true);
+      return;
+    }
+
+    final res = await http
+        .patch(
+          Uri.parse(
+              '$apiBaseUrl/api/issues/${Uri.encodeComponent(issueId)}/description'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'description': clean}),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
+      notifyListeners();
+    } else {
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      throw Exception(data['error'] ?? 'Failed to update issue description.');
+    }
+  }
+
   Future<void> updateIssueStatus(String issueId, String newStatus) async {
     final idx = _issues.indexWhere((i) => i.id == issueId);
     if (idx < 0) return;

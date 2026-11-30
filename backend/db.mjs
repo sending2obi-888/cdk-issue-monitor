@@ -212,6 +212,20 @@ export function updateIssuePlatformLocal(id, newPlatform) {
   return getIssueById(id);
 }
 
+export function updateIssueDescriptionLocal(id, newDescription) {
+  const existing = getIssueById(id);
+  if (!existing) return null;
+  const cleanDesc = String(newDescription || '').trim();
+  if (!cleanDesc) return null;
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE issues
+     SET description = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(cleanDesc, now, id);
+  return getIssueById(id);
+}
+
 export function addIssueNoteLocal(id, { text, authorEmail = '', authorName = '' }) {
   const existing = getIssueById(id);
   if (!existing) return null;
