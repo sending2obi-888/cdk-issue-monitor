@@ -91,6 +91,8 @@ class IssueNote {
       };
 }
 
+const Object _unsetUrgency = Object();
+
 class CdkIssue {
   static const List<String> allStatuses = <String>[
     'Open',
@@ -99,6 +101,34 @@ class CdkIssue {
     'Resolved',
   ];
 
+  static const Map<int, String> urgencyLabels = <int, String>{
+    1: 'Not Urgent',
+    2: 'Low',
+    3: 'Moderate',
+    4: 'High',
+    5: 'Urgent',
+  };
+
+  static int? normalizeUrgency(Object? raw) {
+    if (raw == null) return null;
+    if (raw is num) {
+      final n = raw.toInt();
+      return (n >= 1 && n <= 5) ? n : null;
+    }
+    final s = raw.toString().trim();
+    if (s.isEmpty || s.toLowerCase() == 'unranked' || s == '0') return null;
+    final m = RegExp(r'^([1-5])(?:\b|$)').firstMatch(s);
+    if (m != null) return int.tryParse(m.group(1)!);
+    final parsed = int.tryParse(s);
+    return (parsed != null && parsed >= 1 && parsed <= 5) ? parsed : null;
+  }
+
+  static String formatUrgencyForSheet(int? urgency) {
+    final u = normalizeUrgency(urgency);
+    if (u == null) return '';
+    return '$u - ${urgencyLabels[u]}';
+  }
+
   final String id;
   final String issueCode;
   final int issueNumber;
@@ -106,6 +136,7 @@ class CdkIssue {
   final String description;
   final String evidenceLink;
   final String status; // 'Open' | 'In Progress' | 'Unresolved' | 'Resolved'
+  final int? urgency; // null (Unranked) | 1..5
   final List<IssueAttachment> attachments;
   final List<IssueNote> notes;
   final String createdByEmail;
@@ -113,6 +144,7 @@ class CdkIssue {
   final String createdAt;
   final String updatedAt;
   final String statusUpdatedAt;
+  final String urgencyUpdatedAt;
 
   const CdkIssue({
     required this.id,
@@ -122,6 +154,7 @@ class CdkIssue {
     required this.description,
     required this.evidenceLink,
     required this.status,
+    this.urgency,
     required this.attachments,
     required this.notes,
     required this.createdByEmail,
@@ -129,11 +162,27 @@ class CdkIssue {
     required this.createdAt,
     required this.updatedAt,
     required this.statusUpdatedAt,
+    this.urgencyUpdatedAt = '',
   });
+
+  String get urgencyShortLabel {
+    final u = normalizeUrgency(urgency);
+    if (u == null) return 'Unranked';
+    return '$u/5 • ${urgencyLabels[u]}';
+  }
+
+  String get urgencyDetailLabel {
+    final u = normalizeUrgency(urgency);
+    if (u == null) return 'Unranked';
+    return 'Urgency $u • ${urgencyLabels[u]}';
+  }
 
   factory CdkIssue.fromJson(Map<String, dynamic> json) {
     final rawAtts = json['attachments'];
     final rawNotes = json['notes'];
+    final parsedUrgency = normalizeUrgency(json['urgency']);
+    final updated = (json['updatedAt'] ?? '').toString();
+    final rawUrgUpdated = (json['urgencyUpdatedAt'] ?? '').toString();
     return CdkIssue(
       id: (json['id'] ?? '').toString(),
       issueCode: (json['issueCode'] ?? 'CDK-1001').toString(),
@@ -142,6 +191,7 @@ class CdkIssue {
       description: (json['description'] ?? '').toString(),
       evidenceLink: (json['evidenceLink'] ?? '').toString(),
       status: (json['status'] ?? 'Open').toString(),
+      urgency: parsedUrgency,
       attachments: rawAtts is List
           ? rawAtts
               .whereType<Map>()
@@ -157,8 +207,11 @@ class CdkIssue {
       createdByEmail: (json['createdByEmail'] ?? '').toString(),
       createdByName: (json['createdByName'] ?? '').toString(),
       createdAt: (json['createdAt'] ?? '').toString(),
-      updatedAt: (json['updatedAt'] ?? '').toString(),
-      statusUpdatedAt: (json['statusUpdatedAt'] ?? '').toString(),
+      updatedAt: updated,
+      statusUpdatedAt: (json['statusUpdatedAt'] ?? updated).toString(),
+      urgencyUpdatedAt: rawUrgUpdated.isNotEmpty
+          ? rawUrgUpdated
+          : (parsedUrgency != null ? updated : ''),
     );
   }
 
@@ -170,6 +223,7 @@ class CdkIssue {
         'description': description,
         'evidenceLink': evidenceLink,
         'status': status,
+        'urgency': normalizeUrgency(urgency),
         'attachments': attachments.map((a) => a.toJson()).toList(),
         'notes': notes.map((n) => n.toJson()).toList(),
         'createdByEmail': createdByEmail,
@@ -177,6 +231,7 @@ class CdkIssue {
         'createdAt': createdAt,
         'updatedAt': updatedAt,
         'statusUpdatedAt': statusUpdatedAt,
+        'urgencyUpdatedAt': urgencyUpdatedAt,
       };
 
   CdkIssue copyWith({
@@ -184,11 +239,16 @@ class CdkIssue {
     String? description,
     String? evidenceLink,
     String? status,
+    Object? urgency = _unsetUrgency,
     List<IssueAttachment>? attachments,
     List<IssueNote>? notes,
     String? updatedAt,
     String? statusUpdatedAt,
+    String? urgencyUpdatedAt,
   }) {
+    final nextUrgency = identical(urgency, _unsetUrgency)
+        ? this.urgency
+        : normalizeUrgency(urgency);
     return CdkIssue(
       id: id,
       issueCode: issueCode,
@@ -197,6 +257,7 @@ class CdkIssue {
       description: description ?? this.description,
       evidenceLink: evidenceLink ?? this.evidenceLink,
       status: status ?? this.status,
+      urgency: nextUrgency,
       attachments: attachments ?? this.attachments,
       notes: notes ?? this.notes,
       createdByEmail: createdByEmail,
@@ -204,6 +265,7 @@ class CdkIssue {
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       statusUpdatedAt: statusUpdatedAt ?? this.statusUpdatedAt,
+      urgencyUpdatedAt: urgencyUpdatedAt ?? this.urgencyUpdatedAt,
     );
   }
 }
@@ -263,22 +325,28 @@ class ParsedTicketDraft {
   final String description;
   final String platform; // 'Website' | 'Mobile App'
   final String evidenceLink;
+  final int? urgency;
 
   const ParsedTicketDraft({
     required this.description,
     required this.platform,
     this.evidenceLink = '',
+    this.urgency,
   });
 
   ParsedTicketDraft copyWith({
     String? description,
     String? platform,
     String? evidenceLink,
+    Object? urgency = _unsetUrgency,
   }) {
     return ParsedTicketDraft(
       description: description ?? this.description,
       platform: platform ?? this.platform,
       evidenceLink: evidenceLink ?? this.evidenceLink,
+      urgency: identical(urgency, _unsetUrgency)
+          ? this.urgency
+          : CdkIssue.normalizeUrgency(urgency),
     );
   }
 }

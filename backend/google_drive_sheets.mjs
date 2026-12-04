@@ -33,7 +33,21 @@ const SHEET_HEADERS = [
   'Reported By',
   'Created At',
   'Last Updated',
+  'Urgency (1-5)',
 ];
+
+const URGENCY_SHEET_LABELS = {
+  1: '1 - Not Urgent',
+  2: '2 - Low',
+  3: '3 - Moderate',
+  4: '4 - High',
+  5: '5 - Urgent',
+};
+
+function formatUrgencyForSheet(urgency) {
+  const n = Number(urgency);
+  return URGENCY_SHEET_LABELS[n] || '';
+}
 
 let cachedAccount = null;
 let lastSyncedAt = getSetting('last_synced_at', '') || null;
@@ -122,6 +136,7 @@ export function buildSpreadsheetRows(issues = []) {
       reporter,
       formatTimestampReadable(issue.createdAt),
       formatTimestampReadable(issue.updatedAt),
+      formatUrgencyForSheet(issue.urgency),
     ]);
   }
   return rows;
@@ -576,7 +591,7 @@ async function syncIssuesToSpreadsheetCli(spreadsheetId, issues = []) {
   const ops = [
     {
       op: 'clear',
-      range: `${SHEET_TAB_NAME}!A1:K1000`,
+      range: `${SHEET_TAB_NAME}!A1:L1000`,
     },
     {
       op: 'write',
@@ -816,7 +831,7 @@ async function ensureAndSyncSpreadsheetBearer(token, rootFolderId, issues) {
   await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`${SHEET_TAB_NAME}!A1:K1000`)}:clear`,
+    )}/values/${encodeURIComponent(`${SHEET_TAB_NAME}!A1:L1000`)}:clear`,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },

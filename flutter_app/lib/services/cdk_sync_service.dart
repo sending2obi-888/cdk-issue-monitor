@@ -64,6 +64,7 @@ class CdkSyncService extends ChangeNotifier {
     'Reported By',
     'Created At',
     'Last Updated',
+    'Urgency (1-5)',
   ];
 
   bool _initialized = false;
@@ -621,6 +622,7 @@ class CdkSyncService extends ChangeNotifier {
             final reporter = cellAt(8);
             final createdAt = _normalizeSheetTs(cellAt(9));
             final updatedAt = _normalizeSheetTs(cellAt(10));
+            final sheetUrgency = CdkIssue.normalizeUrgency(cellAt(11));
             sheetIssues.add(
               CdkIssue(
                 id: 'readonly_sheet_$code',
@@ -630,6 +632,7 @@ class CdkSyncService extends ChangeNotifier {
                 description: cellAt(3),
                 evidenceLink: cellAt(6),
                 status: st,
+                urgency: sheetUrgency,
                 attachments: _parseSheetAttachments(cellAt(7)),
                 notes: _parseSheetNotes(cellAt(4)),
                 createdByEmail: reporter,
@@ -637,6 +640,7 @@ class CdkSyncService extends ChangeNotifier {
                 createdAt: createdAt,
                 updatedAt: updatedAt,
                 statusUpdatedAt: updatedAt,
+                urgencyUpdatedAt: sheetUrgency != null ? updatedAt : '',
               ),
             );
           }
@@ -656,6 +660,7 @@ class CdkSyncService extends ChangeNotifier {
                   ex.copyWith(
                     platform: newer ? si.platform : ex.platform,
                     status: newer ? si.status : ex.status,
+                    urgency: newer ? si.urgency : (ex.urgency ?? si.urgency),
                     description: newer ? si.description : ex.description,
                     notes: si.notes.length >= ex.notes.length
                         ? si.notes
@@ -1187,13 +1192,14 @@ class CdkSyncService extends ChangeNotifier {
             : issue.createdByName,
         issue.createdAt,
         issue.updatedAt,
+        CdkIssue.formatUrgencyForSheet(issue.urgency),
       ]);
     }
 
     await http
         .post(
           Uri.parse(
-              'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId/values/${Uri.encodeComponent('$sheetTabName!A1:K1000')}:clear'),
+              'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId/values/${Uri.encodeComponent('$sheetTabName!A1:L1000')}:clear'),
           headers: headers,
         )
         .timeout(const Duration(seconds: 15));
@@ -1306,6 +1312,19 @@ class CdkSyncService extends ChangeNotifier {
         final remoteStatusNewer =
             ri.statusUpdatedAt.compareTo(loc.statusUpdatedAt) >= 0;
 
+        final riUrgStamp = ri.urgencyUpdatedAt.isNotEmpty
+            ? ri.urgencyUpdatedAt
+            : (ri.urgency != null ? ri.updatedAt : '');
+        final locUrgStamp = loc.urgencyUpdatedAt.isNotEmpty
+            ? loc.urgencyUpdatedAt
+            : (loc.urgency != null ? loc.updatedAt : '');
+        final bool remoteUrgencyNewer =
+            riUrgStamp.isNotEmpty && locUrgStamp.isNotEmpty
+                ? riUrgStamp.compareTo(locUrgStamp) >= 0
+                : (riUrgStamp.isNotEmpty
+                    ? true
+                    : (locUrgStamp.isNotEmpty ? false : remoteCoreNewer));
+
         byId[ri.id] = CdkIssue(
           id: loc.id,
           issueCode: loc.issueCode,
@@ -1314,6 +1333,7 @@ class CdkSyncService extends ChangeNotifier {
           description: remoteCoreNewer ? ri.description : loc.description,
           evidenceLink: remoteCoreNewer ? ri.evidenceLink : loc.evidenceLink,
           status: remoteStatusNewer ? ri.status : loc.status,
+          urgency: remoteUrgencyNewer ? ri.urgency : loc.urgency,
           attachments: attMap.values.toList(),
           notes: mergedNotes,
           createdByEmail: loc.createdByEmail.isNotEmpty
@@ -1326,6 +1346,7 @@ class CdkSyncService extends ChangeNotifier {
           updatedAt: remoteCoreNewer ? ri.updatedAt : loc.updatedAt,
           statusUpdatedAt:
               remoteStatusNewer ? ri.statusUpdatedAt : loc.statusUpdatedAt,
+          urgencyUpdatedAt: remoteUrgencyNewer ? riUrgStamp : locUrgStamp,
         );
       }
     }
@@ -1373,7 +1394,7 @@ class CdkSyncService extends ChangeNotifier {
   }
 
   // ===========================================================================
-  // Mutations (Create Issue, Update Platform, Update Status, Add Note)
+  // Mutations (Create Issue, Update Platform, Update Status, Urgency, Add Note)
   // ===========================================================================
   Future<List<StagedUploadFile>> pickFilesForUpload() async {
     final rawList = kIsWeb
@@ -1402,8 +1423,10 @@ class CdkSyncService extends ChangeNotifier {
     required String description,
     required String evidenceLink,
     required List<StagedUploadFile> files,
+    int? urgency,
   }) async {
     await _ensureSignedInForMutation();
+    final cleanUrgency = CdkIssue.normalizeUrgency(urgency);
     if (!kIsWeb && _accessToken.isNotEmpty) {
       _isSyncing = true;
       notifyListeners();
@@ -1440,6 +1463,7 @@ class CdkSyncService extends ChangeNotifier {
           description: description.trim(),
           evidenceLink: evidenceLink.trim(),
           status: 'Open',
+          urgency: cleanUrgency,
           attachments: uploadedAtts,
           notes: const <IssueNote>[],
           createdByEmail: _userEmail,
@@ -1447,6 +1471,7 @@ class CdkSyncService extends ChangeNotifier {
           createdAt: nowIso,
           updatedAt: nowIso,
           statusUpdatedAt: nowIso,
+          urgencyUpdatedAt: cleanUrgency != null ? nowIso : '',
         );
 
         _issues = <CdkIssue>[created, ..._issues];
@@ -1468,6 +1493,7 @@ class CdkSyncService extends ChangeNotifier {
             'platform': platform,
             'description': description,
             'evidenceLink': evidenceLink,
+            'urgency': cleanUrgency,
             'userEmail': _userEmail,
             'userName': _userName,
             'files': files.map((f) => f.toUploadJson()).toList(),
@@ -1581,6 +1607,39 @@ class CdkSyncService extends ChangeNotifier {
               '$apiBaseUrl/api/issues/${Uri.encodeComponent(realId)}/status'),
           headers: _jsonHeaders(),
           body: jsonEncode({'status': newStatus}),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      _applyBackendPayload(jsonDecode(res.body) as Map<String, dynamic>);
+      notifyListeners();
+    }
+  }
+
+  Future<void> updateIssueUrgency(String issueId, int? newUrgency) async {
+    final cleanUrgency = CdkIssue.normalizeUrgency(newUrgency);
+    final realId = await _ensureSignedInForMutation(issueId);
+    final idx = _issues.indexWhere((i) => i.id == realId);
+    if (idx < 0 || _issues[idx].urgency == cleanUrgency) return;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    _issues[idx] = _issues[idx].copyWith(
+      urgency: cleanUrgency,
+      updatedAt: nowIso,
+      urgencyUpdatedAt: nowIso,
+    );
+    await _saveAndroidLocalStore();
+    notifyListeners();
+
+    if (!kIsWeb && _accessToken.isNotEmpty) {
+      await syncOnAppOpen(pushAfterMerge: true);
+      return;
+    }
+
+    final res = await http
+        .patch(
+          Uri.parse(
+              '$apiBaseUrl/api/issues/${Uri.encodeComponent(realId)}/urgency'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'urgency': cleanUrgency}),
         )
         .timeout(const Duration(seconds: 25));
     if (res.statusCode == 200) {
@@ -2099,6 +2158,7 @@ Rules:
     required List<ParsedTicketDraft> drafts,
     String sharedEvidenceLink = '',
     List<StagedUploadFile> sharedFiles = const <StagedUploadFile>[],
+    int? sharedUrgency,
   }) async {
     if (drafts.isEmpty) return const <CdkIssue>[];
     await _ensureSignedInForMutation();
@@ -2143,6 +2203,7 @@ Rules:
           final link = d.evidenceLink.trim().isNotEmpty
               ? d.evidenceLink.trim()
               : sharedEvidenceLink.trim();
+          final cleanUrg = CdkIssue.normalizeUrgency(d.urgency ?? sharedUrgency);
 
           createdList.add(
             CdkIssue(
@@ -2153,6 +2214,7 @@ Rules:
               description: cleanDesc,
               evidenceLink: link,
               status: 'Open',
+              urgency: cleanUrg,
               attachments: uploadedAtts,
               notes: const <IssueNote>[],
               createdByEmail: _userEmail,
@@ -2160,6 +2222,7 @@ Rules:
               createdAt: stamp,
               updatedAt: stamp,
               statusUpdatedAt: stamp,
+              urgencyUpdatedAt: cleanUrg != null ? stamp : '',
             ),
           );
         }
@@ -2188,6 +2251,7 @@ Rules:
         evidenceLink: d.evidenceLink.isNotEmpty
             ? d.evidenceLink
             : sharedEvidenceLink,
+        urgency: d.urgency ?? sharedUrgency,
         files: i == 0 ? sharedFiles : const <StagedUploadFile>[],
       );
       out.add(iss);
@@ -2298,7 +2362,10 @@ Analyze the reported CDK CRM issues below and produce a deeply insightful, actio
       final notesSnippet = iss.notes.isEmpty
           ? 'None'
           : iss.notes.map((n) => '${n.authorName}: ${n.text}').join(' | ');
-      return '- ${iss.issueCode} | Platform: CDK ${iss.platform} | Status: ${iss.status} | Reported: ${iss.createdAt}\n'
+      final urgLabel = iss.urgency != null
+          ? '${iss.urgency}/5 (${CdkIssue.urgencyLabels[iss.urgency]})'
+          : 'Unranked';
+      return '- ${iss.issueCode} | Platform: CDK ${iss.platform} | Status: ${iss.status} | Urgency: $urgLabel | Reported: ${iss.createdAt}\n'
           '  Description: ${iss.description}\n'
           '  Notes: $notesSnippet'
           '${iss.evidenceLink.isNotEmpty ? '\n  Evidence: ${iss.evidenceLink}' : ''}';

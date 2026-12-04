@@ -22,12 +22,43 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
   final _linkCtrl = TextEditingController();
 
   late String _platform; // 'Website' | 'Mobile App'
+  int? _urgency; // null (Unranked) | 1..5
   bool _userChangedPlatformInDraft = false;
   final List<StagedUploadFile> _stagedFiles = <StagedUploadFile>[];
   List<ParsedTicketDraft> _parsedDrafts = <ParsedTicketDraft>[];
   bool _submitting = false;
   bool _parsingMulti = false;
   bool _requestingPerm = false;
+
+  Color _urgencyBg(int u) {
+    switch (u) {
+      case 1:
+        return const Color(0xFFECFDF5);
+      case 2:
+        return const Color(0xFFEFF6FF);
+      case 3:
+        return const Color(0xFFFEFCE8);
+      case 4:
+        return const Color(0xFFFFF7ED);
+      default:
+        return const Color(0xFFFEF2F2);
+    }
+  }
+
+  Color _urgencyFg(int u) {
+    switch (u) {
+      case 1:
+        return const Color(0xFF065F46);
+      case 2:
+        return const Color(0xFF1E40AF);
+      case 3:
+        return const Color(0xFF854D0E);
+      case 4:
+        return const Color(0xFF9A3412);
+      default:
+        return const Color(0xFF991B1B);
+    }
+  }
 
   @override
   void initState() {
@@ -117,7 +148,8 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
       );
       if (!mounted) return;
       setState(() {
-        _parsedDrafts = drafts;
+        _parsedDrafts =
+            drafts.map((d) => d.copyWith(urgency: _urgency)).toList();
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -156,6 +188,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
       final createdList = await CdkSyncService.instance.submitBatchIssues(
         drafts: drafts,
         sharedEvidenceLink: evidenceLink,
+        sharedUrgency: _urgency,
         sharedFiles: List<StagedUploadFile>.from(_stagedFiles),
       );
       if (!mounted || createdList.isEmpty) return;
@@ -166,6 +199,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
       setState(() {
         _parsedDrafts = <ParsedTicketDraft>[];
         _platform = lastPlatform;
+        _urgency = null;
         _userChangedPlatformInDraft = false;
         _stagedFiles.clear();
       });
@@ -255,6 +289,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
         platform: chosenPlatform,
         description: _descCtrl.text.trim(),
         evidenceLink: _linkCtrl.text.trim(),
+        urgency: _urgency,
         files: List<StagedUploadFile>.from(_stagedFiles),
       );
       if (!mounted) return;
@@ -264,6 +299,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
       setState(() {
         // Default next issue to the platform used in this issue while allowing changes
         _platform = created.platform;
+        _urgency = null;
         _userChangedPlatformInDraft = false;
         _stagedFiles.clear();
       });
@@ -382,6 +418,65 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                               ],
                             );
                           },
+                        ),
+                        const SizedBox(height: 22),
+
+                        // Optional Urgency Rank (1 = Not Urgent -> 5 = Urgent)
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                'Urgency Rank (Optional • 1 = Not Urgent → 5 = Urgent)',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                            Text(
+                              'Defaults to Unranked',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('Unranked'),
+                              selected: _urgency == null,
+                              onSelected: busyAny
+                                  ? null
+                                  : (_) => setState(() => _urgency = null),
+                            ),
+                            ...List.generate(5, (index) {
+                              final u = index + 1;
+                              final active = _urgency == u;
+                              return ChoiceChip(
+                                label: Text(
+                                    '$u • ${CdkIssue.urgencyLabels[u]}'),
+                                selected: active,
+                                selectedColor: _urgencyBg(u),
+                                labelStyle: TextStyle(
+                                  fontWeight: active
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: active ? _urgencyFg(u) : cs.onSurface,
+                                ),
+                                onSelected: busyAny
+                                    ? null
+                                    : (_) => setState(() {
+                                          _urgency = active ? null : u;
+                                        }),
+                              );
+                            }),
+                          ],
                         ),
                         const SizedBox(height: 22),
 

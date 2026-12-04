@@ -23,6 +23,8 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
 
   String _platformFilter = 'All';
   String _statusFilter = 'All';
+  String _urgencyFilter = 'All'; // 'All' | '1'..'5' | 'high' | 'unranked'
+  String _sortBy = 'newest'; // 'newest' | 'urgency_desc' | 'urgency_asc'
   String? _selectedIssueId;
   String? _editingDescIssueId;
   bool _mobileDetailOpen = false;
@@ -91,24 +93,72 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
     }
   }
 
+  Color _urgencyBg(int? urgency, ColorScheme cs) {
+    switch (urgency) {
+      case 1:
+        return const Color(0xFFECFDF5);
+      case 2:
+        return const Color(0xFFEFF6FF);
+      case 3:
+        return const Color(0xFFFEFCE8);
+      case 4:
+        return const Color(0xFFFFF7ED);
+      case 5:
+        return const Color(0xFFFEF2F2);
+      default:
+        return cs.surfaceContainerHighest;
+    }
+  }
+
+  Color _urgencyFg(int? urgency, ColorScheme cs) {
+    switch (urgency) {
+      case 1:
+        return const Color(0xFF065F46);
+      case 2:
+        return const Color(0xFF1E40AF);
+      case 3:
+        return const Color(0xFF854D0E);
+      case 4:
+        return const Color(0xFF9A3412);
+      case 5:
+        return const Color(0xFF991B1B);
+      default:
+        return cs.onSurfaceVariant;
+    }
+  }
+
   List<CdkIssue> _filteredIssues(List<CdkIssue> all) {
     final q = _searchCtrl.text.trim().toLowerCase();
-    return all.where((issue) {
+    final filtered = all.where((issue) {
       if (_platformFilter != 'All' && issue.platform != _platformFilter) {
         return false;
       }
       if (_statusFilter != 'All' && issue.status != _statusFilter) {
         return false;
       }
+      final u = CdkIssue.normalizeUrgency(issue.urgency);
+      if (_urgencyFilter != 'All') {
+        if (_urgencyFilter == 'unranked') {
+          if (u != null) return false;
+        } else if (_urgencyFilter == 'high') {
+          if ((u ?? 0) < 4) return false;
+        } else {
+          final targetU = CdkIssue.normalizeUrgency(_urgencyFilter);
+          if (targetU != null && u != targetU) return false;
+        }
+      }
       if (q.isNotEmpty) {
         final notesText = issue.notes
             .map((n) => '${n.text} ${n.authorName} ${n.authorEmail}')
             .join(' ');
         final attText = issue.attachments.map((a) => a.name).join(' ');
+        final urgText =
+            u != null ? 'urgency $u ${CdkIssue.urgencyLabels[u]}' : 'unranked';
         final hay = [
           issue.issueCode,
           issue.platform,
           issue.status,
+          urgText,
           issue.description,
           issue.evidenceLink,
           issue.createdByEmail,
@@ -119,6 +169,24 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
       }
       return true;
     }).toList();
+
+    if (_sortBy == 'urgency_desc') {
+      filtered.sort((a, b) {
+        final ua = a.urgency ?? -1;
+        final ub = b.urgency ?? -1;
+        if (ub != ua) return ub.compareTo(ua);
+        return b.issueNumber.compareTo(a.issueNumber);
+      });
+    } else if (_sortBy == 'urgency_asc') {
+      filtered.sort((a, b) {
+        final ua = a.urgency ?? 99;
+        final ub = b.urgency ?? 99;
+        if (ua != ub) return ua.compareTo(ub);
+        return b.issueNumber.compareTo(a.issueNumber);
+      });
+    }
+
+    return filtered;
   }
 
   Future<void> _openExternalUrl(String url) async {
@@ -222,9 +290,14 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Expanded(
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(
+                                minWidth: 220, maxWidth: 420),
                             child: TextField(
                               controller: _searchCtrl,
                               onChanged: (_) => setState(() {}),
@@ -232,12 +305,11 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                                 isDense: true,
                                 prefixIcon: Icon(Icons.search_rounded),
                                 hintText:
-                                    'Search Issue ID, description, notes, or files...',
+                                    'Search ID, description, urgency, notes...',
                                 border: OutlineInputBorder(),
                               ),
                             ),
                           ),
-                          const SizedBox(width: 12),
                           DropdownButton<String>(
                             value: _platformFilter,
                             items: const [
@@ -251,6 +323,46 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                             ],
                             onChanged: (v) => setState(
                                 () => _platformFilter = v ?? 'All'),
+                          ),
+                          DropdownButton<String>(
+                            value: _urgencyFilter,
+                            items: const [
+                              DropdownMenuItem(
+                                  value: 'All', child: Text('All Urgencies')),
+                              DropdownMenuItem(
+                                  value: '5', child: Text('5 — Urgent')),
+                              DropdownMenuItem(
+                                  value: '4', child: Text('4 — High')),
+                              DropdownMenuItem(
+                                  value: '3', child: Text('3 — Moderate')),
+                              DropdownMenuItem(
+                                  value: '2', child: Text('2 — Low')),
+                              DropdownMenuItem(
+                                  value: '1', child: Text('1 — Not Urgent')),
+                              DropdownMenuItem(
+                                  value: 'high',
+                                  child: Text('4–5 (High & Urgent)')),
+                              DropdownMenuItem(
+                                  value: 'unranked', child: Text('Unranked')),
+                            ],
+                            onChanged: (v) => setState(
+                                () => _urgencyFilter = v ?? 'All'),
+                          ),
+                          DropdownButton<String>(
+                            value: _sortBy,
+                            items: const [
+                              DropdownMenuItem(
+                                  value: 'newest',
+                                  child: Text('Sort: Newest First')),
+                              DropdownMenuItem(
+                                  value: 'urgency_desc',
+                                  child: Text('Sort: Urgency 5 → 1')),
+                              DropdownMenuItem(
+                                  value: 'urgency_asc',
+                                  child: Text('Sort: Urgency 1 → 5')),
+                            ],
+                            onChanged: (v) =>
+                                setState(() => _sortBy = v ?? 'newest'),
                           ),
                         ],
                       ),
@@ -377,30 +489,37 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
               children: [
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Text(
-                          item.issueCode,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w700, fontSize: 13),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: cs.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            item.platform,
+                    Flexible(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            item.issueCode,
                             style: const TextStyle(
-                                fontSize: 11, fontWeight: FontWeight.w600),
+                                fontWeight: FontWeight.w700, fontSize: 13),
                           ),
-                        ),
-                      ],
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: cs.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              item.platform,
+                              style: const TextStyle(
+                                  fontSize: 11, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          _buildUrgencyPill(item.urgency, cs, compact: true),
+                        ],
+                      ),
                     ),
+                    const SizedBox(width: 6),
                     _buildStatusPill(item.status),
                   ],
                 ),
@@ -453,8 +572,40 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
     );
   }
 
+  Widget _buildUrgencyPill(
+    int? urgency,
+    ColorScheme cs, {
+    bool compact = false,
+  }) {
+    final u = CdkIssue.normalizeUrgency(urgency);
+    final label = u == null
+        ? 'Unranked'
+        : (compact
+            ? '$u/5 • ${CdkIssue.urgencyLabels[u]}'
+            : 'Urgency $u • ${CdkIssue.urgencyLabels[u]}');
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 7 : 10,
+        vertical: compact ? 2 : 3,
+      ),
+      decoration: BoxDecoration(
+        color: _urgencyBg(u, cs),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: _urgencyFg(u, cs),
+          fontSize: compact ? 10.8 : 11.5,
+          fontWeight: u == null ? FontWeight.w600 : FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
   Widget _buildIssueDetail(CdkIssue issue) {
     final cs = Theme.of(context).colorScheme;
+    final currentUrgency = CdkIssue.normalizeUrgency(issue.urgency);
     return Card(
       elevation: 0,
       margin: EdgeInsets.zero,
@@ -470,29 +621,93 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Wrap(
-                  spacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      issue.issueCode,
-                      style: Theme.of(context)
-                          .textTheme
-                          .titleLarge
-                          ?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    Chip(
-                      label: Text('CDK ${issue.platform}'),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    _buildStatusPill(issue.status),
-                  ],
+                Flexible(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        issue.issueCode,
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                      Chip(
+                        label: Text('CDK ${issue.platform}'),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      _buildStatusPill(issue.status),
+                      _buildUrgencyPill(currentUrgency, cs),
+                    ],
+                  ),
                 ),
               ],
             ),
             Text(
               'Reported ${_formatIso(issue.createdAt)}${issue.createdByEmail.isNotEmpty ? ' by ${issue.createdByEmail}' : ''}',
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+            ),
+            const Divider(height: 28),
+
+            // Urgency Rank Selector: 1 (Not Urgent) -> 5 (Urgent) or Unranked
+            Text(
+              'URGENCY RANK (1 = NOT URGENT → 5 = URGENT)',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('Unranked'),
+                  selected: currentUrgency == null,
+                  onSelected: (_) {
+                    if (_urgencyFilter != 'All' &&
+                        _urgencyFilter != 'unranked') {
+                      setState(() => _urgencyFilter = 'All');
+                    }
+                    CdkSyncService.instance.updateIssueUrgency(issue.id, null);
+                  },
+                ),
+                ...List.generate(5, (idx) {
+                  final u = idx + 1;
+                  final active = currentUrgency == u;
+                  return ChoiceChip(
+                    label: Text('$u • ${CdkIssue.urgencyLabels[u]}'),
+                    selected: active,
+                    selectedColor: _urgencyBg(u, cs),
+                    labelStyle: TextStyle(
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                      color: active ? _urgencyFg(u, cs) : cs.onSurface,
+                    ),
+                    onSelected: (_) {
+                      final nextVal = active ? null : u;
+                      if (_urgencyFilter != 'All') {
+                        final targetFilter =
+                            CdkIssue.normalizeUrgency(_urgencyFilter);
+                        if ((_urgencyFilter == 'unranked' &&
+                                nextVal != null) ||
+                            (_urgencyFilter == 'high' &&
+                                (nextVal ?? 0) < 4) ||
+                            (targetFilter != null &&
+                                targetFilter != nextVal)) {
+                          setState(() => _urgencyFilter = 'All');
+                        }
+                      }
+                      CdkSyncService.instance
+                          .updateIssueUrgency(issue.id, nextVal);
+                    },
+                  );
+                }),
+              ],
             ),
             const Divider(height: 28),
 

@@ -190,6 +190,39 @@
             </div>
           </div>
 
+          <!-- Optional Urgency Ranking (1 = Not Urgent -> 5 = Urgent) -->
+          <div class="field-group">
+            <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span class="field-label" style="margin-bottom:4px;">Urgency Rank (Optional • 1 = Not Urgent → 5 = Urgent)</span>
+              <span class="field-hint" style="margin:0;">Defaults to Unranked until set</span>
+            </div>
+            <div id="report-urgency-bar" class="urgency-selector-bar" role="radiogroup" aria-label="Issue Urgency Rank">
+              <button type="button" class="urgency-btn active" data-report-urgency="" aria-checked="true">
+                Unranked
+              </button>
+              <button type="button" class="urgency-btn" data-report-urgency="1" data-urgency="1" aria-checked="false">
+                <span class="urg-num">1</span>
+                <span class="urg-txt">Not Urgent</span>
+              </button>
+              <button type="button" class="urgency-btn" data-report-urgency="2" data-urgency="2" aria-checked="false">
+                <span class="urg-num">2</span>
+                <span class="urg-txt">Low</span>
+              </button>
+              <button type="button" class="urgency-btn" data-report-urgency="3" data-urgency="3" aria-checked="false">
+                <span class="urg-num">3</span>
+                <span class="urg-txt">Moderate</span>
+              </button>
+              <button type="button" class="urgency-btn" data-report-urgency="4" data-urgency="4" aria-checked="false">
+                <span class="urg-num">4</span>
+                <span class="urg-txt">High</span>
+              </button>
+              <button type="button" class="urgency-btn" data-report-urgency="5" data-urgency="5" aria-checked="false">
+                <span class="urg-num">5</span>
+                <span class="urg-txt">Urgent</span>
+              </button>
+            </div>
+          </div>
+
           <!-- Field 2: Description of the Issue -->
           <div class="field-group">
             <label for="issue-description-input" class="field-label">
@@ -313,7 +346,7 @@
         <div class="page-heading">
           <h1 id="search-page-heading">Search &amp; View CDK Issues</h1>
           <p>
-            Search reported Website and Mobile App issues, update statuses, and add notes that sync automatically across all devices and your Google Sheet.
+            Search reported Website and Mobile App issues, rank urgency from 1 (Not Urgent) to 5 (Urgent), update statuses, and add notes that sync across all devices.
           </p>
         </div>
 
@@ -328,7 +361,7 @@
                 type="search"
                 id="search-issues-input"
                 class="text-input search-input"
-                placeholder="Search by Issue ID, description, note, evidence link, or filename..."
+                placeholder="Search by Issue ID, description, note, urgency, or filename..."
               />
             </div>
 
@@ -336,6 +369,23 @@
               <option value="All">All Platforms</option>
               <option value="Website">CDK Website</option>
               <option value="Mobile App">CDK Mobile App</option>
+            </select>
+
+            <select id="filter-urgency-select" class="select-input platform-filter-select" aria-label="Filter by Urgency">
+              <option value="All">All Urgencies</option>
+              <option value="5">5 — Urgent</option>
+              <option value="4">4 — High</option>
+              <option value="3">3 — Moderate</option>
+              <option value="2">2 — Low</option>
+              <option value="1">1 — Not Urgent</option>
+              <option value="high">4–5 (High &amp; Urgent)</option>
+              <option value="unranked">Unranked</option>
+            </select>
+
+            <select id="sort-issues-select" class="select-input platform-filter-select" aria-label="Sort Issues">
+              <option value="newest">Sort: Newest First</option>
+              <option value="urgency_desc">Sort: Urgency 5 → 1 (Urgent First)</option>
+              <option value="urgency_asc">Sort: Urgency 1 → 5 (Not Urgent First)</option>
             </select>
           </div>
 

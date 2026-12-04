@@ -10,10 +10,12 @@ import {
   getIssueById,
   getLatestInsightsLocal,
   listAllIssues,
+  normalizeUrgency,
   setLatestInsightsLocal,
   updateIssueDescriptionLocal,
   updateIssuePlatformLocal,
   updateIssueStatusLocal,
+  updateIssueUrgencyLocal,
 } from './db.mjs';
 import {
   getAttachmentBufferFromDrive,
@@ -114,13 +116,25 @@ function filterIssues(issues, urlObj) {
   const q = String(urlObj.searchParams.get('q') || '').trim().toLowerCase();
   const platform = String(urlObj.searchParams.get('platform') || '').trim().toLowerCase();
   const status = String(urlObj.searchParams.get('status') || '').trim().toLowerCase();
+  const urgencyParam = String(urlObj.searchParams.get('urgency') || '').trim().toLowerCase();
+  const sortParam = String(urlObj.searchParams.get('sort') || '').trim().toLowerCase();
 
-  return issues.filter((issue) => {
+  const filtered = issues.filter((issue) => {
     if (platform && platform !== 'all' && issue.platform.toLowerCase() !== platform) {
       return false;
     }
     if (status && status !== 'all' && issue.status.toLowerCase() !== status) {
       return false;
+    }
+    if (urgencyParam && urgencyParam !== 'all') {
+      if (urgencyParam === 'unranked') {
+        if (issue.urgency !== null && issue.urgency !== undefined) return false;
+      } else if (urgencyParam === 'high') {
+        if (Number(issue.urgency || 0) < 4) return false;
+      } else {
+        const uNum = normalizeUrgency(urgencyParam);
+        if (uNum !== null && issue.urgency !== uNum) return false;
+      }
     }
     if (q) {
       const notesText = (issue.notes || [])
@@ -131,6 +145,7 @@ function filterIssues(issues, urlObj) {
         issue.issueCode,
         issue.platform,
         issue.status,
+        issue.urgency ? `urgency ${issue.urgency}` : 'unranked',
         issue.description,
         issue.evidenceLink,
         issue.createdByEmail,
@@ -144,6 +159,24 @@ function filterIssues(issues, urlObj) {
     }
     return true;
   });
+
+  if (sortParam === 'urgency_desc') {
+    filtered.sort((a, b) => {
+      const ua = a.urgency ?? -1;
+      const ub = b.urgency ?? -1;
+      if (ub !== ua) return ub - ua;
+      return Number(b.issueNumber || 0) - Number(a.issueNumber || 0);
+    });
+  } else if (sortParam === 'urgency_asc') {
+    filtered.sort((a, b) => {
+      const ua = a.urgency ?? 99;
+      const ub = b.urgency ?? 99;
+      if (ua !== ub) return ua - ub;
+      return Number(b.issueNumber || 0) - Number(a.issueNumber || 0);
+    });
+  }
+
+  return filtered;
 }
 
 function serveStaticDirectory(res, baseDir, subPath) {
@@ -575,6 +608,7 @@ Split the user's input into separate, distinct issue tickets and return JSON {"t
           platform: item.platform === 'Mobile App' ? 'Mobile App' : 'Website',
           description: cleanDesc,
           evidenceLink: item.evidenceLink || body.evidenceLink || '',
+          urgency: item.urgency !== undefined ? item.urgency : body.urgency,
           attachments: inlineUploaded,
           initialNote: '',
           userEmail: statusInfo.user?.email || body.userEmail || '',
@@ -736,7 +770,8 @@ Analyze the reported CDK CRM issues and return valid JSON with keys:
   const serialized = scopedIssues
     .map((iss) => {
       const notes = (iss.notes || []).map((n) => `${n.authorName || n.authorEmail}: ${n.text}`).join(' | ') || 'None';
-      return `- ${iss.issueCode} | CDK ${iss.platform} | Status: ${iss.status}\n  Description: ${iss.description}\n  Notes: ${notes}`;
+      const urgLabel = iss.urgency ? `${iss.urgency}/5` : 'Unranked';
+      return `- ${iss.issueCode} | CDK ${iss.platform} | Status: ${iss.status} | Urgency: ${urgLabel}\n  Description: ${iss.description}\n  Notes: ${notes}`;
     })
     .join('\n\n');
 
@@ -854,6 +889,7 @@ Analyze the reported CDK CRM issues and return valid JSON with keys:
         platform: body.platform || 'Website',
         description,
         evidenceLink: body.evidenceLink || '',
+        urgency: body.urgency,
         attachments: combinedAttachments,
         initialNote: body.initialNote || '',
         userEmail: statusInfo.user?.email || body.userEmail || '',
@@ -873,9 +909,9 @@ Analyze the reported CDK CRM issues and return valid JSON with keys:
       return;
     }
 
-    // 8. Issue-specific routes: Description update, Platform update, Status update, Note addition, Attachment addition, Delete
+    // 8. Issue-specific routes: Description update, Platform update, Status update, Urgency update, Note addition, Attachment addition, Delete
     const issueRouteMatch = pathname.match(
-      /^\/api\/issues\/([a-zA-Z0-9_-]+)(?:\/(status|platform|description|notes|attachments))?$/
+      /^\/api\/issues\/([a-zA-Z0-9_-]+)(?:\/(status|urgency|platform|description|notes|attachments))?$/
     );
     if (issueRouteMatch) {
       const issueId = issueRouteMatch[1];
@@ -937,6 +973,25 @@ Analyze the reported CDK CRM issues and return valid JSON with keys:
       if ((req.method === 'PATCH' || req.method === 'POST') && subAction === 'status') {
         const body = await readJsonBody(req);
         const updated = updateIssueStatusLocal(issueId, body.status);
+        if (!updated) {
+          sendJson(res, 404, { ok: false, error: 'Issue not found.' });
+          return;
+        }
+        const syncRes = await syncAllWithGoogleDrive({ bearerToken: bearer });
+        const status = await getAuthAndSyncStatus();
+        sendJson(res, 200, {
+          ok: true,
+          issue: getIssueById(issueId),
+          issues: listAllIssues(),
+          sync: syncRes,
+          ...status,
+        });
+        return;
+      }
+
+      if ((req.method === 'PATCH' || req.method === 'POST') && subAction === 'urgency') {
+        const body = await readJsonBody(req);
+        const updated = updateIssueUrgencyLocal(issueId, body.urgency);
         if (!updated) {
           sendJson(res, 404, { ok: false, error: 'Issue not found.' });
           return;

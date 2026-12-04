@@ -2,6 +2,40 @@ const STATUS_OPTIONS = ['Open', 'In Progress', 'Unresolved', 'Resolved'];
 const LAST_PLATFORM_KEY = 'cdk_issue_monitor_last_platform_v1';
 const GEMINI_GRANTED_KEY = 'cdk_issue_monitor_gemini_perm_v1';
 
+const URGENCY_LABELS = {
+  1: 'Not Urgent',
+  2: 'Low',
+  3: 'Moderate',
+  4: 'High',
+  5: 'Urgent',
+};
+
+function normalizeUrgency(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number') {
+    const n = Math.trunc(raw);
+    return n >= 1 && n <= 5 ? n : null;
+  }
+  const s = String(raw).trim();
+  if (!s || /^unranked$/i.test(s) || s === '0') return null;
+  const m = s.match(/^([1-5])(?:\b|$)/);
+  if (m) return Number(m[1]);
+  const n = Number(s);
+  return Number.isInteger(n) && n >= 1 && n <= 5 ? n : null;
+}
+
+function formatUrgencyBadgeLabel(raw) {
+  const u = normalizeUrgency(raw);
+  if (!u) return 'Unranked';
+  return `Urgency ${u} • ${URGENCY_LABELS[u]}`;
+}
+
+function formatUrgencyForSheet(raw) {
+  const u = normalizeUrgency(raw);
+  if (!u) return '';
+  return `${u} - ${URGENCY_LABELS[u]}`;
+}
+
 const state = {
   signedIn: false,
   user: null,
@@ -20,11 +54,14 @@ const state = {
   searchQuery: '',
   platformFilter: 'All',
   statusFilter: 'All',
+  urgencyFilter: 'All',
+  sortBy: 'newest', // 'newest' | 'urgency_desc' | 'urgency_asc'
+  draftUrgency: null, // null (Unranked) | 1..5
   userChangedPlatformInDraft: false,
   geminiGranted: false,
   geminiAccessToken: '',
   geminiPromptShown: false,
-  parsedMultiDrafts: [], // [{ description, platform, evidenceLink }]
+  parsedMultiDrafts: [], // [{ description, platform, evidenceLink, urgency }]
   stagedFiles: [], // { id, name, mimeType, size, base64, previewUrl }
 };
 
@@ -69,6 +106,7 @@ const els = {
   platformCardMobile: document.getElementById('platform-card-mobile'),
   platformRadioWebsite: document.getElementById('platform-radio-website'),
   platformRadioMobile: document.getElementById('platform-radio-mobile'),
+  reportUrgencyBar: document.getElementById('report-urgency-bar'),
   descriptionInput: document.getElementById('issue-description-input'),
   multiIssuesInput: document.getElementById('multi-issues-input'),
   previewMultiIssuesBtn: document.getElementById('preview-multi-issues-btn'),
@@ -89,6 +127,8 @@ const els = {
 
   searchInput: document.getElementById('search-issues-input'),
   platformFilterSelect: document.getElementById('filter-platform-select'),
+  urgencyFilterSelect: document.getElementById('filter-urgency-select'),
+  sortIssuesSelect: document.getElementById('sort-issues-select'),
   statusFilterBar: document.getElementById('status-filter-bar'),
   countAll: document.getElementById('count-all'),
   countOpen: document.getElementById('count-open'),
@@ -224,6 +264,7 @@ const SHEET_HEADERS = [
   'Reported By',
   'Created At',
   'Last Updated',
+  'Urgency (1-5)',
 ];
 
 const DEFAULT_SHEET_URL =
@@ -713,12 +754,14 @@ async function fetchPublicReadOnlyTrackerBrowser() {
           const email = emailMatch ? emailMatch[1] : reporterRaw;
           const createdAt = normalizeSheetTimestamp(c(9));
           const updatedAt = normalizeSheetTimestamp(c(10)) || createdAt;
+          const sheetUrgency = normalizeUrgency(c(11));
           parsedSheetIssues.push({
             id: `readonly_sheet_${code.toUpperCase()}`,
             issueCode: code.toUpperCase(),
             issueNumber: num,
             platform: c(1) === 'Mobile App' ? 'Mobile App' : 'Website',
             status: STATUS_OPTIONS.includes(c(2)) ? c(2) : 'Open',
+            urgency: sheetUrgency,
             description: c(3),
             notes: parseNotesFromSheetCell(c(4)),
             evidenceLink: c(6),
@@ -728,6 +771,7 @@ async function fetchPublicReadOnlyTrackerBrowser() {
             createdAt,
             updatedAt,
             statusUpdatedAt: updatedAt,
+            urgencyUpdatedAt: sheetUrgency !== null ? updatedAt : '',
           });
         }
         if (parsedSheetIssues.length > 0) {
@@ -747,6 +791,7 @@ async function fetchPublicReadOnlyTrackerBrowser() {
                 ...ex,
                 platform: sheetNewer ? si.platform : ex.platform,
                 status: sheetNewer ? si.status : ex.status,
+                urgency: sheetNewer ? si.urgency : normalizeUrgency(ex.urgency ?? si.urgency),
                 description: sheetNewer ? si.description : ex.description,
                 notes: (si.notes?.length || 0) >= (ex.notes?.length || 0) ? si.notes : ex.notes,
                 attachments: ex.attachments?.length ? ex.attachments : si.attachments,
@@ -799,13 +844,21 @@ function mergeIssueListsConflictFree(localIssues = [], remoteIssues = [], delete
     ) {
       continue;
     }
-    byId.set(loc.id, loc);
+    byId.set(loc.id, { ...loc, urgency: normalizeUrgency(loc.urgency) });
   }
   for (const ri of remoteIssues) {
     if (!ri?.id || deletedIssueIds[ri.id]) continue;
+    const riUrgency = normalizeUrgency(ri.urgency);
+    const riUrgencyStamp = String(
+      ri.urgencyUpdatedAt || (riUrgency !== null ? ri.updatedAt || '' : '')
+    );
     const loc = byId.get(ri.id);
     if (!loc) {
-      byId.set(ri.id, ri);
+      byId.set(ri.id, {
+        ...ri,
+        urgency: riUrgency,
+        urgencyUpdatedAt: riUrgencyStamp,
+      });
     } else {
       const notesMap = new Map();
       for (const n of [...(loc.notes || []), ...(ri.notes || [])]) {
@@ -822,18 +875,33 @@ function mergeIssueListsConflictFree(localIssues = [], remoteIssues = [], delete
       const statusNewer =
         String(ri.statusUpdatedAt || ri.updatedAt || '') >=
         String(loc.statusUpdatedAt || loc.updatedAt || '');
+      const locUrgency = normalizeUrgency(loc.urgency);
+      const locUrgencyStamp = String(
+        loc.urgencyUpdatedAt || (locUrgency !== null ? loc.updatedAt || '' : '')
+      );
+      const remoteUrgencyNewer =
+        riUrgencyStamp && locUrgencyStamp
+          ? riUrgencyStamp >= locUrgencyStamp
+          : riUrgencyStamp
+            ? true
+            : locUrgencyStamp
+              ? false
+              : remoteNewer;
+
       byId.set(ri.id, {
         ...loc,
         platform: remoteNewer ? ri.platform : loc.platform,
         description: remoteNewer ? ri.description : loc.description,
         evidenceLink: remoteNewer ? ri.evidenceLink : loc.evidenceLink,
         status: statusNewer ? ri.status : loc.status,
+        urgency: remoteUrgencyNewer ? riUrgency : locUrgency,
         notes,
         attachments: Array.from(attMap.values()),
         updatedAt: remoteNewer ? ri.updatedAt : loc.updatedAt,
         statusUpdatedAt: statusNewer
           ? ri.statusUpdatedAt || ri.updatedAt
           : loc.statusUpdatedAt || loc.updatedAt,
+        urgencyUpdatedAt: remoteUrgencyNewer ? riUrgencyStamp : locUrgencyStamp,
       });
     }
   }
@@ -955,10 +1023,11 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
           iss.createdByEmail || '',
           iss.createdAt || '',
           iss.updatedAt || '',
+          formatUrgencyForSheet(iss.urgency),
         ]);
       }
       await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${sheetFile.id}/values/${encodeURIComponent(`${SHEET_TAB}!A1:K1000`)}:clear`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${sheetFile.id}/values/${encodeURIComponent(`${SHEET_TAB}!A1:L1000`)}:clear`,
         { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
       );
       await fetch(
@@ -1229,7 +1298,8 @@ Analyze the reported CDK CRM issues and return valid JSON with keys:
   const serialized = scopedIssues
     .map((iss) => {
       const notes = (iss.notes || []).map((n) => `${n.authorName || n.authorEmail}: ${n.text}`).join(' | ') || 'None';
-      return `- ${iss.issueCode} | CDK ${iss.platform} | Status: ${iss.status}\n  Description: ${iss.description}\n  Notes: ${notes}`;
+      const urgLabel = normalizeUrgency(iss.urgency) ? `${normalizeUrgency(iss.urgency)}/5` : 'Unranked';
+      return `- ${iss.issueCode} | CDK ${iss.platform} | Status: ${iss.status} | Urgency: ${urgLabel}\n  Description: ${iss.description}\n  Notes: ${notes}`;
     })
     .join('\n\n');
 
@@ -1402,6 +1472,7 @@ async function handleGisDirectApi(url, options = {}) {
       );
       const num = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
       store.nextIssueNumber = num + 1;
+      const cleanUrg = normalizeUrgency(body.urgency);
       const created = {
         id: crypto.randomUUID(),
         issueCode: `CDK-${num}`,
@@ -1410,6 +1481,7 @@ async function handleGisDirectApi(url, options = {}) {
         description: String(body.description || '').trim(),
         evidenceLink: String(body.evidenceLink || '').trim(),
         status: 'Open',
+        urgency: cleanUrg,
         attachments: uploadedAtts,
         notes: [],
         createdByEmail: session.user?.email || '',
@@ -1417,6 +1489,7 @@ async function handleGisDirectApi(url, options = {}) {
         createdAt: now,
         updatedAt: now,
         statusUpdatedAt: now,
+        urgencyUpdatedAt: cleanUrg !== null ? now : '',
       };
       store.issues.unshift(created);
       return created;
@@ -1491,6 +1564,9 @@ async function handleGisDirectApi(url, options = {}) {
           if (!cleanDesc) return;
           const stamp = new Date(nowMs + idx).toISOString();
           const num = nextNum++;
+          const cleanUrg = normalizeUrgency(
+            t.urgency !== undefined ? t.urgency : body.urgency
+          );
           createdIssues.push({
             id: crypto.randomUUID(),
             issueCode: `CDK-${num}`,
@@ -1499,6 +1575,7 @@ async function handleGisDirectApi(url, options = {}) {
             description: cleanDesc,
             evidenceLink: String(t.evidenceLink || body.evidenceLink || '').trim(),
             status: 'Open',
+            urgency: cleanUrg,
             attachments: uploadedAtts,
             notes: [],
             createdByEmail: session.user?.email || '',
@@ -1506,6 +1583,7 @@ async function handleGisDirectApi(url, options = {}) {
             createdAt: stamp,
             updatedAt: stamp,
             statusUpdatedAt: stamp,
+            urgencyUpdatedAt: cleanUrg !== null ? stamp : '',
           });
         });
         store.nextIssueNumber = nextNum;
@@ -1551,6 +1629,19 @@ async function handleGisDirectApi(url, options = {}) {
       t.status = body.status;
       t.updatedAt = new Date().toISOString();
       t.statusUpdatedAt = t.updatedAt;
+      return t;
+    });
+  }
+
+  const urgencyM = url.match(/^\/api\/issues\/([^/]+)\/urgency$/);
+  if (urgencyM) {
+    const id = decodeURIComponent(urgencyM[1]);
+    return syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
+      const t = store.issues.find((i) => i.id === id);
+      if (!t) throw new Error('Issue not found.');
+      t.urgency = normalizeUrgency(body.urgency);
+      t.updatedAt = new Date().toISOString();
+      t.urgencyUpdatedAt = t.updatedAt;
       return t;
     });
   }
@@ -1721,6 +1812,9 @@ async function handleStandaloneApi(url, options = {}) {
       if (!cleanDesc) return;
       const stamp = new Date(nowMs + idx).toISOString();
       const num = nextNum++;
+      const cleanUrg = normalizeUrgency(
+        t.urgency !== undefined ? t.urgency : body.urgency
+      );
       const created = {
         id: crypto.randomUUID(),
         issueCode: `CDK-${num}`,
@@ -1729,6 +1823,7 @@ async function handleStandaloneApi(url, options = {}) {
         description: cleanDesc,
         evidenceLink: String(t.evidenceLink || body.evidenceLink || '').trim(),
         status: 'Open',
+        urgency: cleanUrg,
         attachments,
         notes: [],
         createdByEmail: store.user?.email || 'Google User',
@@ -1736,6 +1831,7 @@ async function handleStandaloneApi(url, options = {}) {
         createdAt: stamp,
         updatedAt: stamp,
         statusUpdatedAt: stamp,
+        urgencyUpdatedAt: cleanUrg !== null ? stamp : '',
       };
       createdIssues.push(created);
       store.issues.unshift(created);
@@ -1764,6 +1860,7 @@ async function handleStandaloneApi(url, options = {}) {
       webViewLink: store.spreadsheetUrl,
       uploadedAt: now,
     }));
+    const cleanUrg = normalizeUrgency(body.urgency);
     const created = {
       id: crypto.randomUUID(),
       issueCode: `CDK-${num}`,
@@ -1772,6 +1869,7 @@ async function handleStandaloneApi(url, options = {}) {
       description: String(body.description || '').trim(),
       evidenceLink: String(body.evidenceLink || '').trim(),
       status: 'Open',
+      urgency: cleanUrg,
       attachments,
       notes: [],
       createdByEmail: store.user?.email || 'Google User',
@@ -1779,6 +1877,7 @@ async function handleStandaloneApi(url, options = {}) {
       createdAt: now,
       updatedAt: now,
       statusUpdatedAt: now,
+      urgencyUpdatedAt: cleanUrg !== null ? now : '',
     };
     store.issues.unshift(created);
     writeStandaloneStore(store);
@@ -1817,6 +1916,18 @@ async function handleStandaloneApi(url, options = {}) {
     target.status = body.status;
     target.updatedAt = new Date().toISOString();
     target.statusUpdatedAt = target.updatedAt;
+    writeStandaloneStore(store);
+    return { ok: true, issue: target, ...store, syncedAt: store.lastSyncedAt };
+  }
+
+  const urgencyMatch = url.match(/^\/api\/issues\/([^/]+)\/urgency$/);
+  if (urgencyMatch) {
+    const id = decodeURIComponent(urgencyMatch[1]);
+    const target = store.issues.find((i) => i.id === id);
+    if (!target) throw new Error('Issue not found.');
+    target.urgency = normalizeUrgency(body.urgency);
+    target.updatedAt = new Date().toISOString();
+    target.urgencyUpdatedAt = target.updatedAt;
     writeStandaloneStore(store);
     return { ok: true, issue: target, ...store, syncedAt: store.lastSyncedAt };
   }
@@ -2257,6 +2368,7 @@ async function handlePreviewMultiIssues() {
       description: scrubSequentialNumberPrefix(t.description),
       platform: t.platform === 'Mobile App' ? 'Mobile App' : 'Website',
       evidenceLink: t.evidenceLink || '',
+      urgency: state.draftUrgency,
     }));
     renderMultiIssuePreview();
     showToast(
@@ -2308,6 +2420,7 @@ async function handleParseAndCreateMultiIssues() {
         description: scrubSequentialNumberPrefix(t.description),
         platform: t.platform === 'Mobile App' ? 'Mobile App' : 'Website',
         evidenceLink: t.evidenceLink || '',
+        urgency: state.draftUrgency,
       }));
     }
 
@@ -2320,6 +2433,7 @@ async function handleParseAndCreateMultiIssues() {
       body: JSON.stringify({
         tickets: drafts,
         evidenceLink,
+        urgency: state.draftUrgency,
         files: state.stagedFiles.map((f) => ({
           name: f.name,
           mimeType: f.mimeType,
@@ -2340,6 +2454,8 @@ async function handleParseAndCreateMultiIssues() {
     renderMultiIssuePreview();
     state.userChangedPlatformInDraft = false;
     setReportPlatformSelection(lastPlat);
+    state.draftUrgency = null;
+    renderReportUrgencyBar();
     state.stagedFiles = [];
     els.filesInput.value = '';
     renderStagedFiles();
@@ -2370,6 +2486,17 @@ async function handleParseAndCreateMultiIssues() {
 // ============================================================================
 // Page 1: Staged Uploads & Issue Submission
 // ============================================================================
+function renderReportUrgencyBar() {
+  if (!els.reportUrgencyBar) return;
+  const cur = state.draftUrgency === null ? '' : String(state.draftUrgency);
+  els.reportUrgencyBar.querySelectorAll('[data-report-urgency]').forEach((btn) => {
+    const val = btn.getAttribute('data-report-urgency') || '';
+    const active = val === cur;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
+  });
+}
+
 async function stageSelectedFiles(fileList) {
   const files = Array.from(fileList || []);
   for (const file of files) {
@@ -2464,6 +2591,7 @@ async function handleReportIssueSubmit(e) {
       platform,
       description,
       evidenceLink,
+      urgency: state.draftUrgency,
       files: state.stagedFiles.map((f) => ({
         name: f.name,
         mimeType: f.mimeType,
@@ -2481,6 +2609,8 @@ async function handleReportIssueSubmit(e) {
     els.evidenceLinkInput.value = '';
     state.userChangedPlatformInDraft = false;
     setReportPlatformSelection(platform);
+    state.draftUrgency = null;
+    renderReportUrgencyBar();
     state.stagedFiles = [];
     els.filesInput.value = '';
     renderStagedFiles();
@@ -2508,7 +2638,7 @@ async function handleReportIssueSubmit(e) {
 }
 
 // ============================================================================
-// Page 2: Status Updates, Auto-Syncing Notes & Additional File Uploads
+// Page 2: Status Updates, Urgency Ranking, Auto-Syncing Notes & Uploads
 // ============================================================================
 async function handlePlatformChange(issueId, newPlatform) {
   const realId = await ensureSignedInBeforeWrite(issueId);
@@ -2611,6 +2741,52 @@ async function handleStatusChange(issueId, newStatus) {
   }
 }
 
+async function handleUrgencyChange(issueId, rawUrgency) {
+  const nextUrgency = normalizeUrgency(rawUrgency);
+  const realId = await ensureSignedInBeforeWrite(issueId);
+  if (!realId) return;
+  const target = state.issues.find((i) => i.id === realId);
+  if (!target) return;
+  const curUrgency = normalizeUrgency(target.urgency);
+  if (curUrgency === nextUrgency) return;
+
+  const prevUrgency = curUrgency;
+  target.urgency = nextUrgency;
+  target.updatedAt = new Date().toISOString();
+  target.urgencyUpdatedAt = target.updatedAt;
+  if (
+    state.urgencyFilter !== 'All' &&
+    ((state.urgencyFilter === 'unranked' && nextUrgency !== null) ||
+      (state.urgencyFilter === 'high' && Number(nextUrgency || 0) < 4) ||
+      (normalizeUrgency(state.urgencyFilter) !== null &&
+        normalizeUrgency(state.urgencyFilter) !== nextUrgency))
+  ) {
+    state.urgencyFilter = 'All';
+    if (els.urgencyFilterSelect) els.urgencyFilterSelect.value = 'All';
+  }
+  renderIssuesPage();
+  setSyncIndicator('syncing', 'Syncing urgency rank to Drive & Sheet…');
+
+  try {
+    const res = await apiJson(`/api/issues/${encodeURIComponent(realId)}/urgency`, {
+      method: 'PATCH',
+      body: JSON.stringify({ urgency: nextUrgency }),
+    });
+    applyServerState(res);
+    setSyncIndicator('ok', 'Synced • Just now');
+    showToast(
+      nextUrgency
+        ? `${target.issueCode} ranked ${nextUrgency}/5 (${URGENCY_LABELS[nextUrgency]})`
+        : `${target.issueCode} urgency cleared to Unranked`
+    );
+  } catch (err) {
+    target.urgency = prevUrgency;
+    renderIssuesPage();
+    setSyncIndicator('error', 'Sync error');
+    showToast(err.message);
+  }
+}
+
 async function handleAddNote(issueId, noteInputEl, submitBtnEl) {
   const text = noteInputEl.value.trim();
   if (!text) {
@@ -2690,22 +2866,35 @@ function updatePlatformCardSelection() {
 
 function getFilteredIssues() {
   const q = state.searchQuery.trim().toLowerCase();
-  return state.issues.filter((issue) => {
+  const filtered = state.issues.filter((issue) => {
     if (state.platformFilter !== 'All' && issue.platform !== state.platformFilter) {
       return false;
     }
     if (state.statusFilter !== 'All' && issue.status !== state.statusFilter) {
       return false;
     }
+    const u = normalizeUrgency(issue.urgency);
+    if (state.urgencyFilter !== 'All') {
+      if (state.urgencyFilter === 'unranked') {
+        if (u !== null) return false;
+      } else if (state.urgencyFilter === 'high') {
+        if ((u || 0) < 4) return false;
+      } else {
+        const targetU = normalizeUrgency(state.urgencyFilter);
+        if (targetU !== null && u !== targetU) return false;
+      }
+    }
     if (q) {
       const notesStr = (issue.notes || [])
         .map((n) => `${n.text} ${n.authorName} ${n.authorEmail}`)
         .join(' ');
       const attStr = (issue.attachments || []).map((a) => a.name).join(' ');
+      const urgText = u ? `urgency ${u} ${URGENCY_LABELS[u]}` : 'unranked';
       const haystack = [
         issue.issueCode,
         issue.platform,
         issue.status,
+        urgText,
         issue.description,
         issue.evidenceLink,
         issue.createdByEmail,
@@ -2718,6 +2907,24 @@ function getFilteredIssues() {
     }
     return true;
   });
+
+  if (state.sortBy === 'urgency_desc') {
+    filtered.sort((a, b) => {
+      const ua = normalizeUrgency(a.urgency) ?? -1;
+      const ub = normalizeUrgency(b.urgency) ?? -1;
+      if (ub !== ua) return ub - ua;
+      return Number(b.issueNumber || 0) - Number(a.issueNumber || 0);
+    });
+  } else if (state.sortBy === 'urgency_asc') {
+    filtered.sort((a, b) => {
+      const ua = normalizeUrgency(a.urgency) ?? 99;
+      const ub = normalizeUrgency(b.urgency) ?? 99;
+      if (ua !== ub) return ua - ub;
+      return Number(b.issueNumber || 0) - Number(a.issueNumber || 0);
+    });
+  }
+
+  return filtered;
 }
 
 function renderHeaderAndGate() {
@@ -2842,6 +3049,9 @@ function renderIssuesPage() {
       const isSelected = issue.id === state.selectedIssueId;
       const notesLen = (issue.notes || []).length;
       const attsLen = (issue.attachments || []).length;
+      const urg = normalizeUrgency(issue.urgency);
+      const urgBadgeAttr = urg ? String(urg) : 'unranked';
+      const urgBadgeText = urg ? `${urg}/5 • ${URGENCY_LABELS[urg]}` : 'Unranked';
       return `
         <button
           type="button"
@@ -2849,9 +3059,10 @@ function renderIssuesPage() {
           data-select-issue="${escapeHtml(issue.id)}"
         >
           <div class="issue-card-top">
-            <div class="issue-code-group">
+            <div class="issue-code-group" style="flex-wrap:wrap;">
               <span class="issue-code">${escapeHtml(issue.issueCode)}</span>
               <span class="platform-tag">${escapeHtml(issue.platform)}</span>
+              <span class="urgency-badge" data-urgency="${escapeHtml(urgBadgeAttr)}">${escapeHtml(urgBadgeText)}</span>
             </div>
             <span class="status-badge" data-status="${escapeHtml(issue.status)}">${escapeHtml(issue.status)}</span>
           </div>
@@ -2878,6 +3089,28 @@ function renderIssueDetail(issue) {
     els.issueDetailContent.innerHTML = '';
     return;
   }
+
+  const curUrg = normalizeUrgency(issue.urgency);
+  const detailUrgBadgeAttr = curUrg ? String(curUrg) : 'unranked';
+  const detailUrgBadgeText = formatUrgencyBadgeLabel(curUrg);
+
+  const urgencyButtonsHtml = [
+    `<button type="button" class="urgency-btn ${curUrg === null ? 'active' : ''}" data-change-urgency="">Unranked</button>`,
+    ...[1, 2, 3, 4, 5].map((u) => {
+      const active = curUrg === u ? 'active' : '';
+      return `
+        <button
+          type="button"
+          class="urgency-btn ${active}"
+          data-urgency="${u}"
+          data-change-urgency="${u}"
+        >
+          <span class="urg-num">${u}</span>
+          <span class="urg-txt">${escapeHtml(URGENCY_LABELS[u])}</span>
+        </button>
+      `;
+    }),
+  ].join('');
 
   const statusButtonsHtml = STATUS_OPTIONS.map((st) => {
     const active = issue.status === st ? 'active' : '';
@@ -2998,10 +3231,11 @@ function renderIssueDetail(issue) {
   els.issueDetailContent.innerHTML = `
     <div class="detail-header">
       <div>
-        <div class="detail-id-row">
+        <div class="detail-id-row" style="flex-wrap:wrap;">
           <span class="detail-code">${escapeHtml(issue.issueCode)}</span>
           <span class="platform-tag">CDK ${escapeHtml(issue.platform)}</span>
           <span class="status-badge" data-status="${escapeHtml(issue.status)}">${escapeHtml(issue.status)}</span>
+          <span class="urgency-badge" data-urgency="${escapeHtml(detailUrgBadgeAttr)}">${escapeHtml(detailUrgBadgeText)}</span>
         </div>
         <div class="detail-timestamps">
           Reported ${escapeHtml(formatDateTime(issue.createdAt))}
@@ -3020,6 +3254,13 @@ function renderIssueDetail(issue) {
         <button type="button" id="detail-upload-more-btn" class="secondary-btn">
           + Attach File
         </button>
+      </div>
+    </div>
+
+    <div class="detail-section">
+      <h3 class="detail-section-title">Urgency Rank (1 = Not Urgent → 5 = Urgent)</h3>
+      <div class="urgency-selector-bar" role="group" aria-label="Rank Issue Urgency 1 to 5">
+        ${urgencyButtonsHtml}
       </div>
     </div>
 
@@ -3152,6 +3393,18 @@ function renderIssueDetail(issue) {
     .forEach((btn) => {
       btn.addEventListener('click', () => {
         handleStatusChange(issue.id, btn.getAttribute('data-change-status'));
+      });
+    });
+
+  els.issueDetailContent
+    .querySelectorAll('[data-change-urgency]')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const raw = btn.getAttribute('data-change-urgency');
+        const parsed = normalizeUrgency(raw);
+        // Tapping an already-active number toggles back to Unranked
+        const nextVal = parsed !== null && parsed === curUrg ? null : parsed;
+        handleUrgencyChange(issue.id, nextVal);
       });
     });
 
@@ -3509,6 +3762,21 @@ els.platformRadioMobile.addEventListener('change', () => {
   updatePlatformCardSelection();
 });
 
+els.reportUrgencyBar?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-report-urgency]');
+  if (!btn) return;
+  const parsed = normalizeUrgency(btn.getAttribute('data-report-urgency'));
+  state.draftUrgency = parsed !== null && parsed === state.draftUrgency ? null : parsed;
+  if (state.parsedMultiDrafts.length > 0) {
+    state.parsedMultiDrafts = state.parsedMultiDrafts.map((d) => ({
+      ...d,
+      urgency: state.draftUrgency,
+    }));
+    renderMultiIssuePreview();
+  }
+  renderReportUrgencyBar();
+});
+
 els.uploadFilesBtn.addEventListener('click', () => els.filesInput.click());
 els.filesInput.addEventListener('change', () => {
   stageSelectedFiles(els.filesInput.files);
@@ -3588,6 +3856,16 @@ els.searchInput.addEventListener('input', () => {
 
 els.platformFilterSelect.addEventListener('change', () => {
   state.platformFilter = els.platformFilterSelect.value;
+  renderIssuesPage();
+});
+
+els.urgencyFilterSelect?.addEventListener('change', () => {
+  state.urgencyFilter = els.urgencyFilterSelect.value;
+  renderIssuesPage();
+});
+
+els.sortIssuesSelect?.addEventListener('change', () => {
+  state.sortBy = els.sortIssuesSelect.value;
   renderIssuesPage();
 });
 

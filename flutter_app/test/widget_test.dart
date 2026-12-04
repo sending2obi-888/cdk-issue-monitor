@@ -90,7 +90,7 @@ void main() {
     expect(find.text('Sign in'), findsOneWidget);
   });
 
-  testWidgets('ReportIssueScreen renders Multi-Issue Gemini field and permission button',
+  testWidgets('ReportIssueScreen renders Multi-Issue Gemini field, 1-5 Urgency Rank, and permission button',
       (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -102,6 +102,8 @@ void main() {
     expect(find.text('Multi-Issue Bulk Input (Google Gemini)'), findsOneWidget);
     expect(find.text('Grant Gemini Permission'), findsOneWidget);
     expect(find.text('Parse & Create Separate Tickets'), findsOneWidget);
+    expect(find.text('1 • Not Urgent'), findsOneWidget);
+    expect(find.text('5 • Urgent'), findsOneWidget);
   });
 
   testWidgets('GeminiInsightsScreen renders Page 3 Preston Automotive Group CRM Lab',
@@ -118,7 +120,7 @@ void main() {
     expect(find.text('Analyze Issues with Gemini'), findsWidgets);
   });
 
-  test('CdkIssue.copyWith updates issue description after submission while preserving metadata', () {
+  test('CdkIssue.copyWith updates issue description and 1-5 urgency rank while preserving metadata', () {
     const original = CdkIssue(
       id: 'iss_1',
       issueCode: 'CDK-1001',
@@ -135,12 +137,25 @@ void main() {
       updatedAt: '2026-11-30T01:00:00Z',
       statusUpdatedAt: '2026-11-30T01:00:00Z',
     );
-    final updated = original.copyWith(
+    expect(original.urgency, isNull);
+    expect(original.urgencyShortLabel, 'Unranked');
+
+    final rankedUrgent = original.copyWith(
       description: 'Updated description with exact steps to reproduce',
-      updatedAt: '2026-11-30T02:25:00Z',
+      urgency: 5,
+      updatedAt: '2026-12-04T15:30:00Z',
+      urgencyUpdatedAt: '2026-12-04T15:30:00Z',
     );
-    expect(updated.issueCode, 'CDK-1001');
-    expect(updated.description, 'Updated description with exact steps to reproduce');
-    expect(updated.updatedAt, '2026-11-30T02:25:00Z');
+    expect(rankedUrgent.issueCode, 'CDK-1001');
+    expect(rankedUrgent.description, 'Updated description with exact steps to reproduce');
+    expect(rankedUrgent.urgency, 5);
+    expect(rankedUrgent.urgencyShortLabel, '5/5 • Urgent');
+    expect(CdkIssue.formatUrgencyForSheet(rankedUrgent.urgency), '5 - Urgent');
+    expect(CdkIssue.normalizeUrgency('1 - Not Urgent'), 1);
+    expect(CdkIssue.normalizeUrgency('5 - Urgent'), 5);
+
+    final clearedUrgency = rankedUrgent.copyWith(urgency: null);
+    expect(clearedUrgency.urgency, isNull);
+    expect(CdkIssue.formatUrgencyForSheet(clearedUrgency.urgency), '');
   });
 }

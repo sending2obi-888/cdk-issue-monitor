@@ -33,13 +33,15 @@ db.exec(`
     description TEXT NOT NULL,
     evidence_link TEXT DEFAULT '',
     status TEXT NOT NULL DEFAULT 'Open',
+    urgency INTEGER DEFAULT NULL,
     attachments_json TEXT NOT NULL DEFAULT '[]',
     notes_json TEXT NOT NULL DEFAULT '[]',
     created_by_email TEXT DEFAULT '',
     created_by_name TEXT DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    status_updated_at TEXT NOT NULL
+    status_updated_at TEXT NOT NULL,
+    urgency_updated_at TEXT DEFAULT ''
   );
 
   CREATE TABLE IF NOT EXISTS deleted_issues (
@@ -47,6 +49,17 @@ db.exec(`
     deleted_at TEXT NOT NULL
   );
 `);
+
+// Safe migration for existing SQLite databases created before urgency ranking
+{
+  const cols = db.prepare('PRAGMA table_info(issues)').all().map((c) => c.name);
+  if (!cols.includes('urgency')) {
+    db.exec('ALTER TABLE issues ADD COLUMN urgency INTEGER DEFAULT NULL');
+  }
+  if (!cols.includes('urgency_updated_at')) {
+    db.exec("ALTER TABLE issues ADD COLUMN urgency_updated_at TEXT DEFAULT ''");
+  }
+}
 
 export function getSetting(key, fallback = '') {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
@@ -76,6 +89,20 @@ export function normalizeStatus(raw) {
   return 'Open';
 }
 
+export function normalizeUrgency(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number') {
+    const n = Math.trunc(raw);
+    return n >= 1 && n <= 5 ? n : null;
+  }
+  const s = String(raw).trim();
+  if (!s || /^unranked$/i.test(s) || s === '0') return null;
+  const m = s.match(/^([1-5])(?:\b|$)/);
+  if (m) return Number(m[1]);
+  const n = Number(s);
+  return Number.isInteger(n) && n >= 1 && n <= 5 ? n : null;
+}
+
 function safeParseJsonArray(raw) {
   try {
     const parsed = JSON.parse(raw || '[]');
@@ -99,6 +126,7 @@ export function mapIssueRow(row) {
     description: row.description || '',
     evidenceLink: row.evidence_link || '',
     status: normalizeStatus(row.status),
+    urgency: normalizeUrgency(row.urgency),
     attachments,
     notes,
     createdByEmail: row.created_by_email || '',
@@ -106,6 +134,7 @@ export function mapIssueRow(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     statusUpdatedAt: row.status_updated_at || row.updated_at,
+    urgencyUpdatedAt: row.urgency_updated_at || '',
   };
 }
 
@@ -137,6 +166,7 @@ export function createIssueLocal({
   platform,
   description,
   evidenceLink = '',
+  urgency = null,
   attachments = [],
   initialNote = '',
   userEmail = '',
@@ -149,6 +179,7 @@ export function createIssueLocal({
   const cleanPlatform = normalizePlatform(platform);
   const cleanDesc = String(description || '').trim();
   const cleanLink = String(evidenceLink || '').trim();
+  const cleanUrgency = normalizeUrgency(urgency);
 
   const notes = [];
   if (String(initialNote || '').trim()) {
@@ -164,9 +195,9 @@ export function createIssueLocal({
   db.prepare(
     `INSERT INTO issues (
       id, issue_code, issue_number, platform, description, evidence_link,
-      status, attachments_json, notes_json, created_by_email, created_by_name,
-      created_at, updated_at, status_updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'Open', ?, ?, ?, ?, ?, ?, ?)`
+      status, urgency, attachments_json, notes_json, created_by_email, created_by_name,
+      created_at, updated_at, status_updated_at, urgency_updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'Open', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     issueId,
     issueCode,
@@ -174,13 +205,15 @@ export function createIssueLocal({
     cleanPlatform,
     cleanDesc,
     cleanLink,
+    cleanUrgency,
     JSON.stringify(Array.isArray(attachments) ? attachments : []),
     JSON.stringify(notes),
     userEmail,
     userName || userEmail,
     now,
     now,
-    now
+    now,
+    cleanUrgency !== null ? now : ''
   );
 
   return getIssueById(issueId);
@@ -196,6 +229,19 @@ export function updateIssueStatusLocal(id, newStatus) {
      SET status = ?, updated_at = ?, status_updated_at = ?
      WHERE id = ?`
   ).run(cleanStatus, now, now, id);
+  return getIssueById(id);
+}
+
+export function updateIssueUrgencyLocal(id, newUrgency) {
+  const existing = getIssueById(id);
+  if (!existing) return null;
+  const cleanUrgency = normalizeUrgency(newUrgency);
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE issues
+     SET urgency = ?, updated_at = ?, urgency_updated_at = ?
+     WHERE id = ?`
+  ).run(cleanUrgency, now, now, id);
   return getIssueById(id);
 }
 
@@ -421,9 +467,9 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
     const upsertIssue = db.prepare(
       `INSERT INTO issues (
         id, issue_code, issue_number, platform, description, evidence_link,
-        status, attachments_json, notes_json, created_by_email, created_by_name,
-        created_at, updated_at, status_updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        status, urgency, attachments_json, notes_json, created_by_email, created_by_name,
+        created_at, updated_at, status_updated_at, urgency_updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         issue_code = excluded.issue_code,
         issue_number = excluded.issue_number,
@@ -431,13 +477,15 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         description = excluded.description,
         evidence_link = excluded.evidence_link,
         status = excluded.status,
+        urgency = excluded.urgency,
         attachments_json = excluded.attachments_json,
         notes_json = excluded.notes_json,
         created_by_email = excluded.created_by_email,
         created_by_name = excluded.created_by_name,
         created_at = excluded.created_at,
         updated_at = excluded.updated_at,
-        status_updated_at = excluded.status_updated_at`
+        status_updated_at = excluded.status_updated_at,
+        urgency_updated_at = excluded.urgency_updated_at`
     );
 
     const remoteIssues = Array.isArray(remote.issues) ? remote.issues : [];
@@ -449,6 +497,11 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
       if (tomb && tomb >= riUpdated) {
         continue;
       }
+
+      const riUrgency = normalizeUrgency(ri.urgency);
+      const riUrgencyStamp = String(
+        ri.urgencyUpdatedAt || (riUrgency !== null ? riUpdated : '')
+      );
 
       const local = getIssueById(riId);
       if (!local) {
@@ -464,13 +517,15 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           String(ri.description || ''),
           String(ri.evidenceLink || ''),
           normalizeStatus(ri.status),
+          riUrgency,
           JSON.stringify(mergeAttachmentArrays([], ri.attachments || [])),
           JSON.stringify(mergeNoteArrays([], ri.notes || [])),
           String(ri.createdByEmail || ''),
           String(ri.createdByName || ''),
           String(ri.createdAt || riUpdated),
           riUpdated,
-          String(ri.statusUpdatedAt || riUpdated)
+          String(ri.statusUpdatedAt || riUpdated),
+          riUrgencyStamp
         );
         changed = true;
       } else {
@@ -482,10 +537,24 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         const locStatusUpdated = String(local.statusUpdatedAt || local.updatedAt || '');
         const remoteStatusNewer = riStatusUpdated >= locStatusUpdated;
 
+        const locUrgencyStamp = String(
+          local.urgencyUpdatedAt || (local.urgency !== null ? local.updatedAt || '' : '')
+        );
+        const remoteUrgencyNewer =
+          riUrgencyStamp && locUrgencyStamp
+            ? riUrgencyStamp >= locUrgencyStamp
+            : riUrgencyStamp
+              ? true
+              : locUrgencyStamp
+                ? false
+                : remoteCoreNewer;
+
         const nextStatus = remoteStatusNewer
           ? normalizeStatus(ri.status)
           : local.status;
         const nextStatusStamp = remoteStatusNewer ? riStatusUpdated : locStatusUpdated;
+        const nextUrgency = remoteUrgencyNewer ? riUrgency : local.urgency;
+        const nextUrgencyStamp = remoteUrgencyNewer ? riUrgencyStamp : locUrgencyStamp;
         const nextPlatform = remoteCoreNewer
           ? normalizePlatform(ri.platform)
           : local.platform;
@@ -501,6 +570,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         const attsDiff = mergedAtts.length !== local.attachments.length;
         const coreDiff =
           nextStatus !== local.status ||
+          nextUrgency !== local.urgency ||
           nextPlatform !== local.platform ||
           nextDesc !== local.description ||
           nextLink !== local.evidenceLink;
@@ -514,13 +584,15 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
             nextDesc,
             nextLink,
             nextStatus,
+            nextUrgency,
             JSON.stringify(mergedAtts),
             JSON.stringify(mergedNotes),
             local.createdByEmail || String(ri.createdByEmail || ''),
             local.createdByName || String(ri.createdByName || ''),
             local.createdAt,
             maxUpdated,
-            nextStatusStamp
+            nextStatusStamp,
+            nextUrgencyStamp
           );
           changed = true;
         }
