@@ -273,8 +273,15 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
           _selectedIssueId = selected.id;
         }
 
+        final isCompactPhone = MediaQuery.sizeOf(context).width < 560;
+
         return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          padding: EdgeInsets.fromLTRB(
+            isCompactPhone ? 12 : 20,
+            isCompactPhone ? 12 : 20,
+            isCompactPhone ? 12 : 20,
+            24,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -297,7 +304,7 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                         children: [
                           ConstrainedBox(
                             constraints: const BoxConstraints(
-                                minWidth: 220, maxWidth: 420),
+                                minWidth: 200, maxWidth: 420),
                             child: TextField(
                               controller: _searchCtrl,
                               onChanged: (_) => setState(() {}),
@@ -312,6 +319,9 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                           ),
                           DropdownButton<String>(
                             value: _platformFilter,
+                            isDense: true,
+                            style:
+                                TextStyle(fontSize: 13, color: cs.onSurface),
                             items: const [
                               DropdownMenuItem(
                                   value: 'All', child: Text('All Platforms')),
@@ -326,6 +336,9 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                           ),
                           DropdownButton<String>(
                             value: _urgencyFilter,
+                            isDense: true,
+                            style:
+                                TextStyle(fontSize: 13, color: cs.onSurface),
                             items: const [
                               DropdownMenuItem(
                                   value: 'All', child: Text('All Urgencies')),
@@ -341,7 +354,7 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                                   value: '1', child: Text('1 — Not Urgent')),
                               DropdownMenuItem(
                                   value: 'high',
-                                  child: Text('4–5 (High & Urgent)')),
+                                  child: Text('4–5 (High/Urgent)')),
                               DropdownMenuItem(
                                   value: 'unranked', child: Text('Unranked')),
                             ],
@@ -350,16 +363,19 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                           ),
                           DropdownButton<String>(
                             value: _sortBy,
+                            isDense: true,
+                            style:
+                                TextStyle(fontSize: 13, color: cs.onSurface),
                             items: const [
                               DropdownMenuItem(
                                   value: 'newest',
-                                  child: Text('Sort: Newest First')),
+                                  child: Text('Newest First')),
                               DropdownMenuItem(
                                   value: 'urgency_desc',
-                                  child: Text('Sort: Urgency 5 → 1')),
+                                  child: Text('Urgency 5 → 1')),
                               DropdownMenuItem(
                                   value: 'urgency_asc',
-                                  child: Text('Sort: Urgency 1 → 5')),
+                                  child: Text('Urgency 1 → 5')),
                             ],
                             onChanged: (v) =>
                                 setState(() => _sortBy = v ?? 'newest'),

@@ -90,6 +90,29 @@ void main() {
     expect(find.text('Sign in'), findsOneWidget);
   });
 
+  testWidgets('Top bar icons and buttons never overlap on narrow 360dp cell phone screens',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(const CdkIssueMonitorApp());
+    await tester.pump();
+
+    final logoRect = tester.getRect(find.byIcon(Icons.fact_check_rounded));
+    final titleRect = tester.getRect(find.text('CDK Issue Monitor'));
+    final syncBtnRect = tester.getRect(find.byIcon(Icons.sync_rounded));
+    final signInRect = tester.getRect(find.text('Sign in'));
+
+    // Verify left-to-right ordering with positive spacing and zero overlap
+    expect(logoRect.right, lessThan(titleRect.left));
+    expect(titleRect.right, lessThan(syncBtnRect.left));
+    expect(syncBtnRect.right, lessThan(signInRect.left));
+  });
+
   testWidgets('ReportIssueScreen renders Multi-Issue Gemini field, 1-5 Urgency Rank, and permission button',
       (WidgetTester tester) async {
     await tester.pumpWidget(

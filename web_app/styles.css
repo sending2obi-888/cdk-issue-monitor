@@ -1766,7 +1766,60 @@ body {
 
 @media (max-width: 640px) {
   .header-inner {
-    padding: 10px 16px;
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  .brand-group {
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+  }
+
+  .brand-title {
+    font-size: 0.96rem;
+  }
+
+  .brand-subtitle {
+    display: none;
+  }
+
+  .header-actions {
+    gap: 8px;
+  }
+
+  .sync-status-pill {
+    display: none !important;
+  }
+
+  .sheet-link-btn {
+    padding: 6px 10px;
+    font-size: 0.76rem;
+    gap: 5px;
+  }
+
+  .user-email-text {
+    max-width: 110px;
+  }
+
+  .page-nav {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    justify-content: space-between;
+  }
+
+  .nav-tab {
+    flex: 1;
+    justify-content: center;
+    padding: 7px 9px;
+    font-size: 0.78rem;
+    gap: 5px;
+    white-space: nowrap;
   }
 
   .main-container {

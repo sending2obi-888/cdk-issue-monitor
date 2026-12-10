@@ -204,153 +204,294 @@ class _HomeShellState extends State<_HomeShell> {
       builder: (context, _) {
         final svc = CdkSyncService.instance;
         final cs = Theme.of(context).colorScheme;
-        final isWide = MediaQuery.sizeOf(context).width >= 820;
+        final screenWidth = MediaQuery.sizeOf(context).width;
+        final isWide = screenWidth >= 820;
+        final isCompactPhone = screenWidth < 560;
 
         return Scaffold(
           appBar: AppBar(
+            automaticallyImplyLeading: false,
             backgroundColor: Colors.white,
             surfaceTintColor: Colors.transparent,
-            title: Row(
-              children: [
-                Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF12233D),
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: const Icon(
-                    Icons.fact_check_rounded,
-                    color: Colors.white,
-                    size: 19,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                const Flexible(
-                  child: Text(
-                    'CDK Issue Monitor',
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 17,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              if (svc.spreadsheetUrl.isNotEmpty && isWide)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: OutlinedButton.icon(
-                    onPressed: () => _openSpreadsheet(svc.spreadsheetUrl),
-                    icon: const Icon(Icons.table_chart_outlined, size: 16),
-                    label: const Text('Google Sheet'),
-                  ),
-                )
-              else if (svc.spreadsheetUrl.isNotEmpty)
-                IconButton(
-                  tooltip: 'Open Google Sheet',
-                  onPressed: () => _openSpreadsheet(svc.spreadsheetUrl),
-                  icon: const Icon(Icons.table_chart_outlined),
-                ),
-              IconButton(
-                tooltip: 'Refresh issues from Google Drive',
-                onPressed: svc.isSyncing
-                    ? null
-                    : () => svc.syncOnAppOpen(pushAfterMerge: svc.signedIn),
-                icon: svc.isSyncing
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.sync_rounded),
+            titleSpacing: 0,
+            title: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: isCompactPhone ? 12 : 16,
               ),
-              if (svc.signedIn) ...[
-                if (!svc.geminiPermissionGranted)
-                  IconButton(
-                    tooltip: 'Grant Google Gemini Permission (${svc.userEmail})',
-                    onPressed: () => _showGeminiPermissionDialog(context),
-                    icon: Icon(Icons.auto_awesome_outlined, color: cs.primary),
-                  ),
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: PopupMenuButton<String>(
-                    tooltip: svc.userEmail,
-                    onSelected: (v) {
-                      if (v == 'gemini_perm') {
-                        _showGeminiPermissionDialog(context);
-                      } else if (v == 'signout') {
-                        svc.signOut();
-                      }
-                    },
-                    child: Chip(
-                      avatar: CircleAvatar(
-                        backgroundColor: const Color(0xFF12233D),
-                        child: Text(
-                          (svc.userEmail.isNotEmpty ? svc.userEmail[0] : 'G')
-                              .toUpperCase(),
-                          style: const TextStyle(
-                              color: Colors.white, fontSize: 11),
+              child: Row(
+                children: [
+                  // Top-left brand badge + title (Expanded prevents any overlap)
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Container(
+                          width: isCompactPhone ? 32 : 34,
+                          height: isCompactPhone ? 32 : 34,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF12233D),
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Icon(
+                            Icons.fact_check_rounded,
+                            color: Colors.white,
+                            size: isCompactPhone ? 18 : 19,
+                          ),
                         ),
-                      ),
-                      label: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 150),
-                        child: Text(
-                          svc.userEmail.isNotEmpty
-                              ? svc.userEmail
-                              : 'Signed In',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                    itemBuilder: (_) => [
-                      PopupMenuItem<String>(
-                        value: 'gemini_perm',
-                        child: Row(
-                          children: [
-                            Icon(
-                              svc.geminiPermissionGranted
-                                  ? Icons.verified_rounded
-                                  : Icons.auto_awesome_rounded,
-                              size: 18,
-                              color: svc.geminiPermissionGranted
-                                  ? Colors.green
-                                  : cs.primary,
+                        SizedBox(width: isCompactPhone ? 8 : 10),
+                        Expanded(
+                          child: Text(
+                            'CDK Issue Monitor',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: isCompactPhone ? 15.5 : 17,
                             ),
-                            const SizedBox(width: 8),
-                            Text(
-                              svc.geminiPermissionGranted
-                                  ? 'Gemini Connected'
-                                  : 'Grant Gemini Permission',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  SizedBox(width: isCompactPhone ? 8 : 12),
+
+                  // Right-side controls with explicit spacing so buttons never crowd or collide
+                  if (svc.spreadsheetUrl.isNotEmpty) ...[
+                    if (!isCompactPhone)
+                      OutlinedButton.icon(
+                        onPressed: () => _openSpreadsheet(svc.spreadsheetUrl),
+                        icon: const Icon(Icons.table_chart_outlined, size: 16),
+                        label: const Text('Google Sheet'),
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      )
+                    else
+                      SizedBox(
+                        width: 38,
+                        height: 38,
+                        child: IconButton.outlined(
+                          padding: EdgeInsets.zero,
+                          tooltip: 'Open Google Sheet',
+                          onPressed: () => _openSpreadsheet(svc.spreadsheetUrl),
+                          style: IconButton.styleFrom(
+                            side: BorderSide(color: cs.outlineVariant),
+                          ),
+                          icon: const Icon(
+                            Icons.table_chart_outlined,
+                            size: 19,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: 8),
+                  ],
+
+                  SizedBox(
+                    width: 38,
+                    height: 38,
+                    child: IconButton.outlined(
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Refresh issues from Google Drive',
+                      onPressed: svc.isSyncing
+                          ? null
+                          : () =>
+                              svc.syncOnAppOpen(pushAfterMerge: svc.signedIn),
+                      style: IconButton.styleFrom(
+                        side: BorderSide(color: cs.outlineVariant),
+                      ),
+                      icon: svc.isSyncing
+                          ? const SizedBox(
+                              width: 17,
+                              height: 17,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sync_rounded, size: 19),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+
+                  if (svc.signedIn) ...[
+                    if (!svc.geminiPermissionGranted && !isCompactPhone) ...[
+                      SizedBox(
+                        width: 38,
+                        height: 38,
+                        child: IconButton.outlined(
+                          padding: EdgeInsets.zero,
+                          tooltip:
+                              'Grant Google Gemini Permission (${svc.userEmail})',
+                          onPressed: () => _showGeminiPermissionDialog(context),
+                          style: IconButton.styleFrom(
+                            side: BorderSide(color: cs.outlineVariant),
+                          ),
+                          icon: Icon(
+                            Icons.auto_awesome_outlined,
+                            color: cs.primary,
+                            size: 19,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    PopupMenuButton<String>(
+                      tooltip: svc.userEmail.isNotEmpty
+                          ? svc.userEmail
+                          : 'Account menu',
+                      onSelected: (v) {
+                        if (v == 'open_sheet' &&
+                            svc.spreadsheetUrl.isNotEmpty) {
+                          _openSpreadsheet(svc.spreadsheetUrl);
+                        } else if (v == 'gemini_perm') {
+                          _showGeminiPermissionDialog(context);
+                        } else if (v == 'signout') {
+                          svc.signOut();
+                        }
+                      },
+                      child: Container(
+                        height: 38,
+                        padding: EdgeInsets.fromLTRB(
+                          6,
+                          4,
+                          isCompactPhone ? 6 : 10,
+                          4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.surface,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: cs.outlineVariant),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircleAvatar(
+                              radius: 13,
+                              backgroundColor: const Color(0xFF12233D),
+                              child: Text(
+                                (svc.userEmail.isNotEmpty
+                                        ? svc.userEmail[0]
+                                        : 'G')
+                                    .toUpperCase(),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            if (!isCompactPhone) ...[
+                              const SizedBox(width: 8),
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 155),
+                                child: Text(
+                                  svc.userEmail.isNotEmpty
+                                      ? svc.userEmail
+                                      : 'Signed In',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.arrow_drop_down_rounded,
+                              size: 18,
+                              color: cs.onSurfaceVariant,
                             ),
                           ],
                         ),
                       ),
-                      const PopupMenuItem<String>(
-                        value: 'signout',
-                        child: Text('Sign out'),
+                      itemBuilder: (_) => [
+                        if (svc.userEmail.isNotEmpty)
+                          PopupMenuItem<String>(
+                            enabled: false,
+                            child: Text(
+                              svc.userEmail,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                        if (svc.spreadsheetUrl.isNotEmpty && isCompactPhone)
+                          const PopupMenuItem<String>(
+                            value: 'open_sheet',
+                            child: Row(
+                              children: [
+                                Icon(Icons.table_chart_outlined, size: 18),
+                                SizedBox(width: 8),
+                                Text('Open Google Sheet'),
+                              ],
+                            ),
+                          ),
+                        PopupMenuItem<String>(
+                          value: 'gemini_perm',
+                          child: Row(
+                            children: [
+                              Icon(
+                                svc.geminiPermissionGranted
+                                    ? Icons.verified_rounded
+                                    : Icons.auto_awesome_rounded,
+                                size: 18,
+                                color: svc.geminiPermissionGranted
+                                    ? Colors.green
+                                    : cs.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                svc.geminiPermissionGranted
+                                    ? 'Gemini Connected'
+                                    : 'Grant Gemini Permission',
+                              ),
+                            ],
+                          ),
+                        ),
+                        const PopupMenuItem<String>(
+                          value: 'signout',
+                          child: Row(
+                            children: [
+                              Icon(Icons.logout_rounded, size: 18),
+                              SizedBox(width: 8),
+                              Text('Sign out'),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else
+                    SizedBox(
+                      height: 38,
+                      child: FilledButton.tonalIcon(
+                        onPressed: svc.isBusy ? null : svc.signInWithGoogle,
+                        style: FilledButton.styleFrom(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isCompactPhone ? 12 : 14,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        icon: svc.isBusy
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.login_rounded, size: 17),
+                        label: Text(
+                          svc.isBusy ? 'Signing in…' : 'Sign in',
+                          style: TextStyle(
+                            fontSize: isCompactPhone ? 13 : 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
-                    ],
-                  ),
-                ),
-              ] else
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: FilledButton.tonalIcon(
-                    onPressed: svc.isBusy ? null : svc.signInWithGoogle,
-                    icon: svc.isBusy
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.login_rounded, size: 18),
-                    label: Text(svc.isBusy ? 'Signing in…' : 'Sign in'),
-                  ),
-                ),
-            ],
+                    ),
+                ],
+              ),
+            ),
             bottom: PreferredSize(
               preferredSize: Size.fromHeight(svc.signedIn ? 1 : 37),
               child: Column(

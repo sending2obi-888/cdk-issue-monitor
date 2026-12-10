@@ -558,26 +558,49 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(color: cs.outlineVariant),
                           ),
-                          child: Row(
-                            children: [
-                              Icon(Icons.cloud_upload_outlined,
-                                  color: cs.primary),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  'Attach screenshots, photos, PDFs, or logs directly to your Google Drive.',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              OutlinedButton.icon(
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final narrow = constraints.maxWidth < 460;
+                              final infoRow = Row(
+                                children: [
+                                  Icon(Icons.cloud_upload_outlined,
+                                      color: cs.primary),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Text(
+                                      'Attach screenshots, photos, PDFs, or logs directly to your Google Drive.',
+                                      style:
+                                          Theme.of(context).textTheme.bodySmall,
+                                    ),
+                                  ),
+                                ],
+                              );
+                              final uploadButton = OutlinedButton.icon(
                                 onPressed: busyAny ? null : _pickFiles,
                                 icon: const Icon(Icons.attach_file_rounded,
                                     size: 18),
-                                label: const Text(
-                                    'Upload Images or Documents'),
-                              ),
-                            ],
+                                label:
+                                    const Text('Upload Images or Documents'),
+                              );
+                              if (narrow) {
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    infoRow,
+                                    const SizedBox(height: 12),
+                                    uploadButton,
+                                  ],
+                                );
+                              }
+                              return Row(
+                                children: [
+                                  Expanded(child: infoRow),
+                                  const SizedBox(width: 12),
+                                  uploadButton,
+                                ],
+                              );
+                            },
                           ),
                         ),
 
