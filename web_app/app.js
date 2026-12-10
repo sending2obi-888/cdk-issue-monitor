@@ -81,6 +81,15 @@ const els = {
   openSheetBtn: document.getElementById('open-google-sheet-btn'),
   headerSigninBtn: document.getElementById('header-google-signin-btn'),
   gateSigninBtn: document.getElementById('gate-google-signin-btn'),
+  authLoginModal: document.getElementById('auth-login-modal'),
+  authModalCloseBtn: document.getElementById('auth-modal-close-btn'),
+  authCredentialsForm: document.getElementById('auth-credentials-form'),
+  authUsernameInput: document.getElementById('auth-username-input'),
+  authPasswordInput: document.getElementById('auth-password-input'),
+  authTogglePasswordBtn: document.getElementById('auth-toggle-password-btn'),
+  authLoginError: document.getElementById('auth-login-error'),
+  authCredentialsSubmitBtn: document.getElementById('auth-credentials-submit-btn'),
+  authGoogleSsoBtn: document.getElementById('auth-google-sso-btn'),
   userChip: document.getElementById('signed-in-user-chip'),
   userAvatarImg: document.getElementById('user-avatar-img'),
   userAvatarFallback: document.getElementById('user-avatar-fallback'),
@@ -538,9 +547,90 @@ Split the user's input into separate, distinct issue tickets and return JSON {"t
     : deterministicSplitIssues(rawText, defaultPlatform);
 }
 
+// Salted PBKDF2-HMAC-SHA256 account verifier (never stores plaintext passwords in source).
+const CONFIGURED_BROWSER_ACCOUNTS = [
+  {
+    username: 'ObiOnyeador',
+    displayName: 'Obi Onyeador',
+    email: 'sending2obi@gmail.com',
+    role: 'Admin',
+    saltHex: '9f4b2e7c1d8a5063e4f9128ab73c65d1',
+    iterations: 60000,
+    derivedKeyHex:
+      'fa00cc48ee6cfd6b137f7df72201a2492b3283bded37105750da405a69e11edb',
+  },
+];
+
+function hexToUint8ArrayBrowser(hex = '') {
+  const clean = String(hex).trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function constantTimeBytesEqualBrowser(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function verifyBrowserAccountCredentials(username, password) {
+  const cleanUsername = String(username || '').trim();
+  const rawPassword = String(password || '');
+  if (!cleanUsername || !rawPassword) return null;
+
+  const account = CONFIGURED_BROWSER_ACCOUNTS.find(
+    (item) => item.username.toLowerCase() === cleanUsername.toLowerCase()
+  );
+  if (!account) return null;
+
+  if (!window.crypto?.subtle) {
+    throw new Error('Secure Web Crypto API is required for password verification.');
+  }
+
+  const enc = new TextEncoder();
+  const baseKey = await window.crypto.subtle.importKey(
+    'raw',
+    enc.encode(rawPassword),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derivedBits = await window.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: hexToUint8ArrayBrowser(account.saltHex),
+      iterations: account.iterations,
+    },
+    baseKey,
+    256
+  );
+  const derivedBytes = new Uint8Array(derivedBits);
+  const expectedBytes = hexToUint8ArrayBrowser(account.derivedKeyHex);
+  if (!constantTimeBytesEqualBrowser(derivedBytes, expectedBytes)) {
+    return null;
+  }
+
+  return {
+    username: account.username,
+    displayName: account.displayName,
+    email: account.email,
+    role: account.role,
+    isAdmin: account.role.toLowerCase() === 'admin',
+    photoUrl: '',
+    authMethod: 'password',
+  };
+}
+
 /**
- * Reads the persisted Google login session from localStorage.
- * IMPORTANT: Never logs the user out when the short-lived 1-hour OAuth accessToken
+ * Reads the persisted login session (Google SSO or Username & Password) from localStorage.
+ * IMPORTANT: Never logs the user out when a short-lived 1-hour OAuth accessToken
  * expires — the user stays permanently signed in until they manually click Sign out
  * or browser/site data is deleted from the device.
  */
@@ -1001,7 +1091,11 @@ async function fetchPublicReadOnlyTrackerBrowser() {
           for (const si of parsedSheetIssues) {
             seenCodes.add(si.issueCode);
             const ex = existingByCode.get(si.issueCode);
-            if (ex && !String(ex.id).startsWith('readonly_sheet_')) {
+            if (
+              ex &&
+              (!String(ex.id).startsWith('readonly_sheet_') ||
+                String(ex.updatedAt || '') > String(si.updatedAt || ''))
+            ) {
               const sheetNewer = String(si.updatedAt || '') > String(ex.updatedAt || '');
               combined.push({
                 ...ex,
@@ -1009,7 +1103,7 @@ async function fetchPublicReadOnlyTrackerBrowser() {
                 status: sheetNewer ? si.status : ex.status,
                 urgency: sheetNewer ? si.urgency : normalizeUrgency(ex.urgency ?? si.urgency),
                 description: sheetNewer ? si.description : ex.description,
-                notes: (si.notes?.length || 0) >= (ex.notes?.length || 0) ? si.notes : ex.notes,
+                notes: (si.notes?.length || 0) > (ex.notes?.length || 0) ? si.notes : ex.notes,
                 attachments: ex.attachments?.length ? ex.attachments : si.attachments,
                 updatedAt: sheetNewer ? si.updatedAt : ex.updatedAt,
               });
@@ -1663,6 +1757,38 @@ async function handleGisDirectApi(url, options = {}) {
     session = await launchBrowserGisSignIn(EMBEDDED_GOOGLE_WEB_CLIENT_ID);
     return syncBrowserDirectWithGoogleDrive(session);
   }
+  if (url === '/api/auth/password-login' && method === 'POST') {
+    const verified = await verifyBrowserAccountCredentials(
+      body.username,
+      body.password
+    );
+    if (!verified) {
+      throw new Error('Invalid username or password.');
+    }
+    const nextSession = {
+      signedIn: true,
+      authMethod: 'password',
+      accessToken: isGisAccessTokenFresh(session) ? session.accessToken : '',
+      expiresAtMs: isGisAccessTokenFresh(session) ? session.expiresAtMs : 0,
+      geminiGranted: Boolean(session?.geminiGranted),
+      geminiAccessToken: isGisGeminiTokenFresh(session)
+        ? session.geminiAccessToken
+        : '',
+      geminiExpiresAtMs: isGisGeminiTokenFresh(session)
+        ? session.geminiExpiresAtMs
+        : 0,
+      user: verified,
+    };
+    saveGisSession(nextSession);
+    const store = readStandaloneStore();
+    store.signedIn = true;
+    store.user = verified;
+    writeStandaloneStore(store);
+    if (isGisAccessTokenFresh(nextSession)) {
+      return syncBrowserDirectWithGoogleDrive(nextSession);
+    }
+    return fetchPublicReadOnlyPreservingSession(nextSession);
+  }
   if (url === '/api/auth/signout') {
     clearGisSessionOnManualSignOut();
     const store = readStandaloneStore();
@@ -1685,7 +1811,7 @@ async function handleGisDirectApi(url, options = {}) {
       } catch (err) {
         if (err?.isAuthExpired) {
           session = invalidateExpiredGisTokensOnly(session);
-          if (isInteractive) {
+          if (isInteractive && session.authMethod !== 'password') {
             return runWithGisAuthRetry(session, {}, (fresh) =>
               syncBrowserDirectWithGoogleDrive(fresh)
             );
@@ -1695,7 +1821,7 @@ async function handleGisDirectApi(url, options = {}) {
         throw err;
       }
     }
-    if (isInteractive) {
+    if (isInteractive && session.authMethod !== 'password') {
       return runWithGisAuthRetry(session, {}, (fresh) =>
         syncBrowserDirectWithGoogleDrive(fresh)
       );
@@ -1704,7 +1830,15 @@ async function handleGisDirectApi(url, options = {}) {
   }
 
   if (!session) {
-    throw new Error('Please sign in with Google to add or edit issues.');
+    throw new Error('Please sign in to add or edit issues.');
+  }
+
+  if (session.authMethod === 'password' && !isGisAccessTokenFresh(session)) {
+    const store = readStandaloneStore();
+    store.signedIn = true;
+    store.user = session.user;
+    writeStandaloneStore(store);
+    return handleStandaloneApi(url, options);
   }
 
   if (url === '/api/issues/insights' && method === 'POST') {
@@ -2007,7 +2141,36 @@ async function handleStandaloneApi(url, options = {}) {
     writeStandaloneStore(store);
     return { ok: true, ...store };
   }
+  if (url === '/api/auth/password-login' && method === 'POST') {
+    const verified = await verifyBrowserAccountCredentials(
+      body.username,
+      body.password
+    );
+    if (!verified) {
+      throw new Error('Invalid username or password.');
+    }
+    saveGisSession({
+      signedIn: true,
+      authMethod: 'password',
+      accessToken: '',
+      expiresAtMs: 0,
+      user: verified,
+    });
+    store.signedIn = true;
+    store.user = verified;
+    writeStandaloneStore(store);
+    return {
+      ok: true,
+      signedIn: true,
+      authMethod: 'password',
+      user: verified,
+      issues: store.issues || [],
+      latestInsights: store.latestInsights || null,
+      spreadsheetUrl: store.spreadsheetUrl || DEFAULT_SHEET_URL,
+    };
+  }
   if (url === '/api/auth/signout') {
+    clearGisSessionOnManualSignOut();
     store.signedIn = false;
     writeStandaloneStore(store);
     return {
@@ -2055,7 +2218,11 @@ async function handleStandaloneApi(url, options = {}) {
   }
   if (url === '/api/issues/batch' && method === 'POST') {
     const nowMs = Date.now();
-    let nextNum = Number(store.nextIssueNumber || 1001);
+    const maxNum = (store.issues || []).reduce(
+      (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
+      1000
+    );
+    let nextNum = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
     const attachments = (body.files || []).map((f) => ({
       id: crypto.randomUUID(),
       name: f.name,
@@ -2108,7 +2275,11 @@ async function handleStandaloneApi(url, options = {}) {
   }
   if (url === '/api/issues' && method === 'POST') {
     const now = new Date().toISOString();
-    const num = Number(store.nextIssueNumber || 1001);
+    const maxNum = (store.issues || []).reduce(
+      (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
+      1000
+    );
+    const num = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
     store.nextIssueNumber = num + 1;
     const attachments = (body.files || []).map((f) => ({
       id: crypto.randomUUID(),
@@ -2233,6 +2404,16 @@ async function handleStandaloneApi(url, options = {}) {
     return { ok: true, issue: target, ...store, syncedAt: store.lastSyncedAt };
   }
 
+  const deleteMatch = url.match(/^\/api\/issues\/([^/]+)$/);
+  if (deleteMatch && method === 'DELETE') {
+    const id = decodeURIComponent(deleteMatch[1]);
+    store.deletedIssueIds = store.deletedIssueIds || {};
+    store.deletedIssueIds[id] = new Date().toISOString();
+    store.issues = (store.issues || []).filter((i) => i.id !== id);
+    writeStandaloneStore(store);
+    return { ok: true, ...store, syncedAt: store.lastSyncedAt };
+  }
+
   return { ok: true, ...store };
 }
 
@@ -2248,6 +2429,23 @@ async function apiJson(url, options = {}) {
             ...args
           );
       });
+    if (url === '/api/auth/password-login' && method === 'POST') {
+      const verified = await verifyBrowserAccountCredentials(
+        body.username,
+        body.password
+      );
+      if (!verified) {
+        throw new Error('Invalid username or password.');
+      }
+      const synced = await callGas('gasSyncAll');
+      return {
+        ...synced,
+        ok: true,
+        signedIn: true,
+        authMethod: 'password',
+        user: verified,
+      };
+    }
     if (
       url === '/api/auth/status' ||
       url === '/api/auth/google-sso' ||
@@ -2435,9 +2633,109 @@ async function syncOnAppOpenOrResume(force = false, { interactive = false } = {}
   }
 }
 
-async function handleGoogleSignIn() {
+let pendingAuthWaiters = [];
+
+function setAuthLoginError(message = '') {
+  if (!els.authLoginError) return;
+  const clean = String(message || '').trim();
+  if (!clean) {
+    els.authLoginError.textContent = '';
+    els.authLoginError.classList.add('hidden');
+  } else {
+    els.authLoginError.textContent = clean;
+    els.authLoginError.classList.remove('hidden');
+  }
+}
+
+function openAuthLoginModal() {
+  if (!els.authLoginModal) {
+    return handleGoogleSignIn();
+  }
+  return new Promise((resolve) => {
+    setAuthLoginError('');
+    if (els.authPasswordInput) {
+      els.authPasswordInput.type = 'password';
+      els.authPasswordInput.value = '';
+    }
+    if (els.authTogglePasswordBtn) {
+      els.authTogglePasswordBtn.textContent = 'Show';
+    }
+    els.authLoginModal.classList.remove('hidden');
+    pendingAuthWaiters.push(resolve);
+    setTimeout(() => {
+      if (els.authUsernameInput && !els.authUsernameInput.value) {
+        els.authUsernameInput.focus();
+      } else {
+        els.authPasswordInput?.focus();
+      }
+    }, 30);
+  });
+}
+
+function closeAuthLoginModal(resultBool) {
+  els.authLoginModal?.classList.add('hidden');
+  setAuthLoginError('');
+  const waiters = pendingAuthWaiters.slice();
+  pendingAuthWaiters = [];
+  for (const w of waiters) w(Boolean(resultBool));
+}
+
+async function handlePasswordLoginSubmit(e) {
+  e.preventDefault();
+  const username = (els.authUsernameInput?.value || '').trim();
+  const password = els.authPasswordInput?.value || '';
+  if (!username) {
+    setAuthLoginError('Please enter your username.');
+    els.authUsernameInput?.focus();
+    return false;
+  }
+  if (!password) {
+    setAuthLoginError('Please enter your password.');
+    els.authPasswordInput?.focus();
+    return false;
+  }
+
+  setAuthLoginError('');
+  const submitSpan = els.authCredentialsSubmitBtn?.querySelector('span');
   try {
+    if (els.authCredentialsSubmitBtn) els.authCredentialsSubmitBtn.disabled = true;
+    if (els.authGoogleSsoBtn) els.authGoogleSsoBtn.disabled = true;
+    if (submitSpan) submitSpan.textContent = 'Signing in…';
+
+    const data = await apiJson('/api/auth/password-login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+
+    if (els.authPasswordInput) els.authPasswordInput.value = '';
+    applyServerState(data);
+    closeAuthLoginModal(true);
+
+    const roleSuffix = data.user?.role ? ` (${data.user.role})` : '';
+    const displayLabel = data.user?.username || username;
+    setSyncIndicator('ok', `Signed in as ${displayLabel}${roleSuffix}`);
+    showToast(`Signed in as ${displayLabel}${roleSuffix}!`);
+    return true;
+  } catch (err) {
+    setAuthLoginError(err.message || 'Invalid username or password.');
+    return false;
+  } finally {
+    if (els.authCredentialsSubmitBtn) els.authCredentialsSubmitBtn.disabled = false;
+    if (els.authGoogleSsoBtn) els.authGoogleSsoBtn.disabled = false;
+    if (submitSpan) submitSpan.textContent = 'Sign in with Username & Password';
+  }
+}
+
+async function handleGoogleSignIn() {
+  const googleModalSpan = els.authGoogleSsoBtn?.querySelector('span');
+  try {
+    setAuthLoginError('');
     els.headerSigninBtn.disabled = true;
+    if (els.authGoogleSsoBtn) els.authGoogleSsoBtn.disabled = true;
+    if (els.authCredentialsSubmitBtn) els.authCredentialsSubmitBtn.disabled = true;
+    if (googleModalSpan) {
+      googleModalSpan.textContent = 'Signing in with Google…';
+    }
     if (els.gateSigninBtn) {
       els.gateSigninBtn.disabled = true;
       const sp = els.gateSigninBtn.querySelector('span');
@@ -2450,6 +2748,7 @@ async function handleGoogleSignIn() {
     });
 
     applyServerState(data);
+    closeAuthLoginModal(true);
     setSyncIndicator('ok', 'Synced with Google Drive & Sheet');
     showToast(
       `Signed in as ${data.user?.email || 'Google User'}. Synced with Google Drive!`
@@ -2460,14 +2759,20 @@ async function handleGoogleSignIn() {
     }
     return true;
   } catch (err) {
+    setAuthLoginError(err.message || 'Google Sign-In could not complete.');
     showToast(err.message || 'Google Sign-In could not complete.');
     return false;
   } finally {
     els.headerSigninBtn.disabled = false;
+    if (els.authGoogleSsoBtn) els.authGoogleSsoBtn.disabled = false;
+    if (els.authCredentialsSubmitBtn) els.authCredentialsSubmitBtn.disabled = false;
+    if (googleModalSpan) {
+      googleModalSpan.textContent = 'Continue with Google Single Sign-On';
+    }
     if (els.gateSigninBtn) {
       els.gateSigninBtn.disabled = false;
       const sp = els.gateSigninBtn.querySelector('span');
-      if (sp) sp.textContent = 'Continue with Google Single Sign-On';
+      if (sp) sp.textContent = 'Sign in to CDK Issue Monitor';
     }
   }
 }
@@ -2477,8 +2782,8 @@ async function ensureSignedInBeforeWrite(issueId = null) {
     ? state.issues.find((i) => i.id === issueId)?.issueCode || ''
     : '';
   if (!state.signedIn) {
-    showToast('Sign in with Google to save changes to the shared tracker.');
-    const ok = await handleGoogleSignIn();
+    showToast('Sign in with Username & Password or Google to save changes.');
+    const ok = await openAuthLoginModal();
     if (!ok || !state.signedIn) return null;
   }
   if (!issueId) return true;
@@ -2602,6 +2907,12 @@ async function ensureGeminiPermissionBeforeParse() {
   const authed = await ensureSignedInBeforeWrite();
   if (!authed) return false;
   if (state.geminiGranted) return true;
+  if (
+    (state.user?.authMethod === 'password' || state.user?.username) &&
+    !isGisAccessTokenFresh(readGisSession())
+  ) {
+    return true;
+  }
   return openGeminiPermissionModal();
 }
 
@@ -3227,9 +3538,22 @@ function renderHeaderAndGate() {
     els.headerSigninBtn.classList.add('hidden');
     els.userChip.classList.remove('hidden');
 
-    const email = state.user?.email || state.user?.displayName || 'Google User';
-    els.userEmailLabel.textContent = email;
-    const initial = (state.user?.displayName || email || 'G').trim().charAt(0).toUpperCase();
+    const email = state.user?.email || state.user?.displayName || 'User';
+    const chipLabel = state.user?.username
+      ? state.user.role
+        ? `${state.user.username} • ${state.user.role}`
+        : state.user.username
+      : email;
+    els.userEmailLabel.textContent = chipLabel;
+    const initial = (
+      state.user?.username ||
+      state.user?.displayName ||
+      email ||
+      'U'
+    )
+      .trim()
+      .charAt(0)
+      .toUpperCase();
     els.userAvatarFallback.textContent = initial;
 
     if (state.user?.photoUrl) {
@@ -4011,8 +4335,43 @@ els.insightsReportContainer?.addEventListener('click', (e) => {
   }
 });
 
-els.headerSigninBtn.addEventListener('click', handleGoogleSignIn);
-els.gateSigninBtn.addEventListener('click', handleGoogleSignIn);
+els.headerSigninBtn.addEventListener('click', () => {
+  openAuthLoginModal();
+});
+els.gateSigninBtn?.addEventListener('click', () => {
+  openAuthLoginModal();
+});
+els.authCredentialsForm?.addEventListener('submit', handlePasswordLoginSubmit);
+els.authGoogleSsoBtn?.addEventListener('click', () => {
+  handleGoogleSignIn();
+});
+els.authTogglePasswordBtn?.addEventListener('click', () => {
+  if (!els.authPasswordInput) return;
+  const isHidden = els.authPasswordInput.type === 'password';
+  els.authPasswordInput.type = isHidden ? 'text' : 'password';
+  els.authTogglePasswordBtn.textContent = isHidden ? 'Hide' : 'Show';
+  els.authTogglePasswordBtn.setAttribute(
+    'aria-label',
+    isHidden ? 'Hide password' : 'Show password'
+  );
+});
+els.authModalCloseBtn?.addEventListener('click', () => {
+  closeAuthLoginModal(false);
+});
+els.authLoginModal?.addEventListener('click', (e) => {
+  if (e.target === els.authLoginModal) {
+    closeAuthLoginModal(false);
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (
+    e.key === 'Escape' &&
+    els.authLoginModal &&
+    !els.authLoginModal.classList.contains('hidden')
+  ) {
+    closeAuthLoginModal(false);
+  }
+});
 els.signoutBtn.addEventListener('click', handleSignOut);
 els.manualSyncBtn.addEventListener('click', () =>
   syncOnAppOpenOrResume(true, { interactive: true })

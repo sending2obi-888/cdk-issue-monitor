@@ -32,6 +32,9 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL = "com.cdkmonitor.app/native"
         private const val PREFS_NAME = "cdk_issue_monitor_prefs"
         private const val KEY_SIGNED_IN = "is_signed_in"
+        private const val KEY_AUTH_METHOD = "auth_method"
+        private const val KEY_USERNAME = "signed_in_username"
+        private const val KEY_ROLE = "signed_in_role"
         private const val KEY_EMAIL = "signed_in_email"
         private const val KEY_DISPLAY_NAME = "signed_in_display_name"
         private const val KEY_GEMINI_GRANTED = "gemini_permission_granted"
@@ -66,6 +69,20 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "signInWithGoogle" -> startNativeGoogleSso(result)
+                    "savePasswordSession" -> {
+                        val username = call.argument<String>("username")?.trim().orEmpty()
+                        val displayName = call.argument<String>("displayName")?.trim().orEmpty()
+                        val email = call.argument<String>("email")?.trim().orEmpty()
+                        val role = call.argument<String>("role")?.trim().orEmpty().ifEmpty { "Admin" }
+                        savePasswordSignedInAccount(
+                            username = username,
+                            displayName = displayName,
+                            email = email,
+                            role = role
+                        )
+                        // Also check non-interactively if a matching Google account exists on device for Drive sync
+                        restoreSavedSession(null, result)
+                    }
                     "restoreGoogleSession" -> {
                         val invalidateToken = call.argument<String>("invalidateToken")
                         restoreSavedSession(invalidateToken, result)
@@ -102,6 +119,9 @@ class MainActivity : FlutterActivity() {
                                 "packageName" to packageName,
                                 "sha1" to computeSigningSha1(),
                                 "savedEmail" to getSavedEmail(),
+                                "savedUsername" to getSavedUsername(),
+                                "savedRole" to getSavedRole(),
+                                "authMethod" to getSavedAuthMethod(),
                                 "signedIn" to isMarkedSignedIn(),
                                 "geminiGranted" to isGeminiMarkedGranted()
                             )
@@ -146,6 +166,21 @@ class MainActivity : FlutterActivity() {
             .getString(KEY_EMAIL, "")?.trim() ?: ""
     }
 
+    private fun getSavedUsername(): String {
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_USERNAME, "")?.trim() ?: ""
+    }
+
+    private fun getSavedRole(): String {
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ROLE, "")?.trim() ?: ""
+    }
+
+    private fun getSavedAuthMethod(): String {
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_AUTH_METHOD, "")?.trim() ?: ""
+    }
+
     private fun getSavedDisplayName(): String {
         return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_DISPLAY_NAME, "")?.trim() ?: ""
@@ -153,10 +188,11 @@ class MainActivity : FlutterActivity() {
 
     private fun isMarkedSignedIn(): Boolean {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val hasIdentity = getSavedEmail().isNotEmpty() || getSavedUsername().isNotEmpty()
         if (prefs.contains(KEY_SIGNED_IN)) {
-            return prefs.getBoolean(KEY_SIGNED_IN, false) && getSavedEmail().isNotEmpty()
+            return prefs.getBoolean(KEY_SIGNED_IN, false) && hasIdentity
         }
-        return getSavedEmail().isNotEmpty()
+        return hasIdentity
     }
 
     private fun saveSignedInAccount(email: String, displayName: String = "") {
@@ -164,6 +200,7 @@ class MainActivity : FlutterActivity() {
         if (cleanEmail.isEmpty()) return
         val edit = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
         edit.putBoolean(KEY_SIGNED_IN, true)
+        edit.putString(KEY_AUTH_METHOD, "google")
         edit.putString(KEY_EMAIL, cleanEmail)
         if (displayName.trim().isNotEmpty()) {
             edit.putString(KEY_DISPLAY_NAME, displayName.trim())
@@ -171,10 +208,31 @@ class MainActivity : FlutterActivity() {
         edit.apply()
     }
 
+    private fun savePasswordSignedInAccount(
+        username: String,
+        displayName: String,
+        email: String,
+        role: String
+    ) {
+        if (username.isBlank()) return
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SIGNED_IN, true)
+            .putString(KEY_AUTH_METHOD, "password")
+            .putString(KEY_USERNAME, username.trim())
+            .putString(KEY_DISPLAY_NAME, displayName.trim().ifEmpty { username.trim() })
+            .putString(KEY_EMAIL, email.trim())
+            .putString(KEY_ROLE, role.trim().ifEmpty { "Admin" })
+            .apply()
+    }
+
     private fun clearSavedAccountOnManualSignOut() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_SIGNED_IN, false)
+            .remove(KEY_AUTH_METHOD)
+            .remove(KEY_USERNAME)
+            .remove(KEY_ROLE)
             .remove(KEY_EMAIL)
             .remove(KEY_DISPLAY_NAME)
             .putBoolean(KEY_GEMINI_GRANTED, false)
@@ -239,14 +297,59 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun hasDeviceGoogleAccount(targetEmail: String): Boolean {
+        if (targetEmail.isBlank()) return false
+        return try {
+            AccountManager.get(this)
+                .getAccountsByType("com.google")
+                .any { it.name.equals(targetEmail.trim(), ignoreCase = true) }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun restoreSavedSession(invalidateToken: String?, result: MethodChannel.Result) {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        // If user explicitly signed out, KEY_SIGNED_IN is false — do not auto-sign back in via last GoogleSignIn account
         val explicitlySignedOut = prefs.contains(KEY_SIGNED_IN) && !prefs.getBoolean(KEY_SIGNED_IN, false)
         if (explicitlySignedOut) {
             result.success(mapOf("signedIn" to false))
             return
         }
+
+        val authMethod = getSavedAuthMethod()
+        val savedUsername = getSavedUsername()
+        val savedRole = getSavedRole()
+        val savedDisplayName = getSavedDisplayName()
+
+        if (authMethod == "password" && savedUsername.isNotEmpty()) {
+            val associatedEmail = getSavedEmail()
+            if (associatedEmail.isNotEmpty() && hasDeviceGoogleAccount(associatedEmail)) {
+                // Device also has the associated Google account — try silent background Drive token minting
+                mintDriveTokenForAccount(
+                    email = associatedEmail,
+                    invalidateToken = invalidateToken,
+                    allowInteractiveConsent = false,
+                    keepSignedInOnFailure = true,
+                    preservePasswordSession = true,
+                    callback = result
+                )
+                return
+            }
+            result.success(
+                mapOf(
+                    "signedIn" to true,
+                    "authMethod" to "password",
+                    "username" to savedUsername,
+                    "role" to savedRole.ifEmpty { "Admin" },
+                    "email" to associatedEmail,
+                    "displayName" to savedDisplayName.ifEmpty { savedUsername },
+                    "accessToken" to "",
+                    "geminiGranted" to isGeminiMarkedGranted()
+                )
+            )
+            return
+        }
+
         val savedEmail = getSavedEmail().ifEmpty {
             GoogleSignIn.getLastSignedInAccount(this)?.email?.trim() ?: ""
         }
@@ -269,10 +372,12 @@ class MainActivity : FlutterActivity() {
         invalidateToken: String?,
         allowInteractiveConsent: Boolean,
         keepSignedInOnFailure: Boolean = false,
+        preservePasswordSession: Boolean = false,
         callback: MethodChannel.Result
     ) {
         val cleanEmail = email.trim()
         pendingEmail = cleanEmail
+        val effectiveAuthMethod = if (preservePasswordSession) "password" else "google"
 
         Thread {
             try {
@@ -288,7 +393,9 @@ class MainActivity : FlutterActivity() {
                     account,
                     DRIVE_OAUTH_SCOPES
                 )
-                saveSignedInAccount(cleanEmail)
+                if (!preservePasswordSession) {
+                    saveSignedInAccount(cleanEmail)
+                }
 
                 // Also silently mint Gemini token if already granted on this account
                 var geminiToken = ""
@@ -305,10 +412,15 @@ class MainActivity : FlutterActivity() {
                 }
 
                 val savedDisplayName = getSavedDisplayName().ifEmpty { cleanEmail }
+                val savedUsername = getSavedUsername()
+                val savedRole = getSavedRole()
                 runOnUiThread {
                     callback.success(
                         mapOf(
                             "signedIn" to true,
+                            "authMethod" to effectiveAuthMethod,
+                            "username" to if (preservePasswordSession) savedUsername else "",
+                            "role" to if (preservePasswordSession) savedRole.ifEmpty { "Admin" } else "",
                             "tokenRefreshed" to true,
                             "email" to cleanEmail,
                             "displayName" to savedDisplayName,
@@ -327,10 +439,15 @@ class MainActivity : FlutterActivity() {
                     }
                 } else {
                     val savedDisplayName = getSavedDisplayName().ifEmpty { cleanEmail }
+                    val savedUsername = getSavedUsername()
+                    val savedRole = getSavedRole()
                     runOnUiThread {
                         callback.success(
                             mapOf(
                                 "signedIn" to keepSignedInOnFailure,
+                                "authMethod" to effectiveAuthMethod,
+                                "username" to if (preservePasswordSession) savedUsername else "",
+                                "role" to if (preservePasswordSession) savedRole.ifEmpty { "Admin" } else "",
                                 "tokenRefreshed" to false,
                                 "email" to if (keepSignedInOnFailure) cleanEmail else "",
                                 "displayName" to if (keepSignedInOnFailure) savedDisplayName else "",
@@ -344,10 +461,15 @@ class MainActivity : FlutterActivity() {
                 }
             } catch (e: Exception) {
                 val savedDisplayName = getSavedDisplayName().ifEmpty { cleanEmail }
+                val savedUsername = getSavedUsername()
+                val savedRole = getSavedRole()
                 runOnUiThread {
                     callback.success(
                         mapOf(
                             "signedIn" to keepSignedInOnFailure,
+                            "authMethod" to effectiveAuthMethod,
+                            "username" to if (preservePasswordSession) savedUsername else "",
+                            "role" to if (preservePasswordSession) savedRole.ifEmpty { "Admin" } else "",
                             "tokenRefreshed" to false,
                             "transientError" to keepSignedInOnFailure,
                             "email" to if (keepSignedInOnFailure) cleanEmail else "",

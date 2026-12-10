@@ -838,6 +838,83 @@ body {
   padding: 12px 14px;
 }
 
+.auth-modal-card {
+  max-width: 430px;
+  width: 100%;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  box-shadow: var(--shadow-lg);
+  border: 1px solid var(--border-subtle);
+}
+
+.auth-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+  color: var(--ink-muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.password-field-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-field-wrap .text-input {
+  padding-right: 68px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 8px;
+  appearance: none;
+  border: none;
+  background: var(--bg-subtle);
+  color: var(--ink-body);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.password-toggle-btn:hover {
+  background: var(--border-subtle);
+}
+
+.auth-error-box {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: #fef2f2;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #991b1b;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
 /* ============================================================================
    Page 2: Search & View Issues
    ============================================================================ */
@@ -1942,13 +2019,12 @@ body {
         </a>
 
         <button type="button" id="header-google-signin-btn" class="google-sso-btn">
-          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
-            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
-            <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
-            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+            <polyline points="10 17 15 12 10 7"/>
+            <line x1="15" y1="12" x2="3" y2="12"/>
           </svg>
-          <span>Sign in with Google</span>
+          <span>Sign in</span>
         </button>
 
         <div id="signed-in-user-chip" class="user-chip hidden">
@@ -2337,6 +2413,70 @@ body {
     </div>
   </div>
 
+  <!-- Unified Sign-In Modal (Username & Password + Google Single Sign-On) -->
+  <div id="auth-login-modal" class="lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-login-modal-title">
+    <div class="auth-modal-card">
+      <div class="auth-modal-head">
+        <h2 id="auth-login-modal-title" style="margin: 0; font-size: 1.15rem; color: var(--ink-strong);">
+          Sign in to CDK Issue Monitor
+        </h2>
+        <button type="button" id="auth-modal-close-btn" class="remove-file-btn" aria-label="Close sign in dialog">✕</button>
+      </div>
+      <p style="margin: 0 0 14px; font-size: 0.85rem; color: var(--ink-muted); line-height: 1.45;">
+        Sign in with your Username &amp; Password or Google Single Sign-On. Your session stays active until you manually sign out.
+      </p>
+
+      <form id="auth-credentials-form" novalidate>
+        <div class="field-group" style="margin-bottom: 12px;">
+          <label class="field-label" for="auth-username-input">Username</label>
+          <input
+            type="text"
+            id="auth-username-input"
+            class="text-input"
+            placeholder="Enter username"
+            autocomplete="username"
+            required
+          />
+        </div>
+
+        <div class="field-group" style="margin-bottom: 12px;">
+          <label class="field-label" for="auth-password-input">Password</label>
+          <div class="password-field-wrap">
+            <input
+              type="password"
+              id="auth-password-input"
+              class="text-input"
+              placeholder="Enter password"
+              autocomplete="current-password"
+              required
+            />
+            <button type="button" id="auth-toggle-password-btn" class="password-toggle-btn" aria-label="Show password">
+              Show
+            </button>
+          </div>
+        </div>
+
+        <div id="auth-login-error" class="auth-error-box hidden" role="alert"></div>
+
+        <button type="submit" id="auth-credentials-submit-btn" class="primary-btn" style="width: 100%; justify-content: center; margin-top: 14px;">
+          <span>Sign in with Username &amp; Password</span>
+        </button>
+      </form>
+
+      <div class="auth-divider">OR</div>
+
+      <button type="button" id="auth-google-sso-btn" class="google-sso-btn" style="width: 100%; justify-content: center; padding: 10px 14px;">
+        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
+          <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
+          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+        </svg>
+        <span>Continue with Google Single Sign-On</span>
+      </button>
+    </div>
+  </div>
+
   <!-- Google Gemini OAuth Permission Modal -->
   <div id="gemini-perm-modal" class="lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gemini-perm-modal-title">
     <div class="perm-modal-card">
@@ -2447,6 +2587,15 @@ const els = {
   openSheetBtn: document.getElementById('open-google-sheet-btn'),
   headerSigninBtn: document.getElementById('header-google-signin-btn'),
   gateSigninBtn: document.getElementById('gate-google-signin-btn'),
+  authLoginModal: document.getElementById('auth-login-modal'),
+  authModalCloseBtn: document.getElementById('auth-modal-close-btn'),
+  authCredentialsForm: document.getElementById('auth-credentials-form'),
+  authUsernameInput: document.getElementById('auth-username-input'),
+  authPasswordInput: document.getElementById('auth-password-input'),
+  authTogglePasswordBtn: document.getElementById('auth-toggle-password-btn'),
+  authLoginError: document.getElementById('auth-login-error'),
+  authCredentialsSubmitBtn: document.getElementById('auth-credentials-submit-btn'),
+  authGoogleSsoBtn: document.getElementById('auth-google-sso-btn'),
   userChip: document.getElementById('signed-in-user-chip'),
   userAvatarImg: document.getElementById('user-avatar-img'),
   userAvatarFallback: document.getElementById('user-avatar-fallback'),
@@ -2904,9 +3053,90 @@ Split the user's input into separate, distinct issue tickets and return JSON {"t
     : deterministicSplitIssues(rawText, defaultPlatform);
 }
 
+// Salted PBKDF2-HMAC-SHA256 account verifier (never stores plaintext passwords in source).
+const CONFIGURED_BROWSER_ACCOUNTS = [
+  {
+    username: 'ObiOnyeador',
+    displayName: 'Obi Onyeador',
+    email: 'sending2obi@gmail.com',
+    role: 'Admin',
+    saltHex: '9f4b2e7c1d8a5063e4f9128ab73c65d1',
+    iterations: 60000,
+    derivedKeyHex:
+      'fa00cc48ee6cfd6b137f7df72201a2492b3283bded37105750da405a69e11edb',
+  },
+];
+
+function hexToUint8ArrayBrowser(hex = '') {
+  const clean = String(hex).trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function constantTimeBytesEqualBrowser(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function verifyBrowserAccountCredentials(username, password) {
+  const cleanUsername = String(username || '').trim();
+  const rawPassword = String(password || '');
+  if (!cleanUsername || !rawPassword) return null;
+
+  const account = CONFIGURED_BROWSER_ACCOUNTS.find(
+    (item) => item.username.toLowerCase() === cleanUsername.toLowerCase()
+  );
+  if (!account) return null;
+
+  if (!window.crypto?.subtle) {
+    throw new Error('Secure Web Crypto API is required for password verification.');
+  }
+
+  const enc = new TextEncoder();
+  const baseKey = await window.crypto.subtle.importKey(
+    'raw',
+    enc.encode(rawPassword),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derivedBits = await window.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: hexToUint8ArrayBrowser(account.saltHex),
+      iterations: account.iterations,
+    },
+    baseKey,
+    256
+  );
+  const derivedBytes = new Uint8Array(derivedBits);
+  const expectedBytes = hexToUint8ArrayBrowser(account.derivedKeyHex);
+  if (!constantTimeBytesEqualBrowser(derivedBytes, expectedBytes)) {
+    return null;
+  }
+
+  return {
+    username: account.username,
+    displayName: account.displayName,
+    email: account.email,
+    role: account.role,
+    isAdmin: account.role.toLowerCase() === 'admin',
+    photoUrl: '',
+    authMethod: 'password',
+  };
+}
+
 /**
- * Reads the persisted Google login session from localStorage.
- * IMPORTANT: Never logs the user out when the short-lived 1-hour OAuth accessToken
+ * Reads the persisted login session (Google SSO or Username & Password) from localStorage.
+ * IMPORTANT: Never logs the user out when a short-lived 1-hour OAuth accessToken
  * expires — the user stays permanently signed in until they manually click Sign out
  * or browser/site data is deleted from the device.
  */
@@ -3367,7 +3597,11 @@ async function fetchPublicReadOnlyTrackerBrowser() {
           for (const si of parsedSheetIssues) {
             seenCodes.add(si.issueCode);
             const ex = existingByCode.get(si.issueCode);
-            if (ex && !String(ex.id).startsWith('readonly_sheet_')) {
+            if (
+              ex &&
+              (!String(ex.id).startsWith('readonly_sheet_') ||
+                String(ex.updatedAt || '') > String(si.updatedAt || ''))
+            ) {
               const sheetNewer = String(si.updatedAt || '') > String(ex.updatedAt || '');
               combined.push({
                 ...ex,
@@ -3375,7 +3609,7 @@ async function fetchPublicReadOnlyTrackerBrowser() {
                 status: sheetNewer ? si.status : ex.status,
                 urgency: sheetNewer ? si.urgency : normalizeUrgency(ex.urgency ?? si.urgency),
                 description: sheetNewer ? si.description : ex.description,
-                notes: (si.notes?.length || 0) >= (ex.notes?.length || 0) ? si.notes : ex.notes,
+                notes: (si.notes?.length || 0) > (ex.notes?.length || 0) ? si.notes : ex.notes,
                 attachments: ex.attachments?.length ? ex.attachments : si.attachments,
                 updatedAt: sheetNewer ? si.updatedAt : ex.updatedAt,
               });
@@ -4029,6 +4263,38 @@ async function handleGisDirectApi(url, options = {}) {
     session = await launchBrowserGisSignIn(EMBEDDED_GOOGLE_WEB_CLIENT_ID);
     return syncBrowserDirectWithGoogleDrive(session);
   }
+  if (url === '/api/auth/password-login' && method === 'POST') {
+    const verified = await verifyBrowserAccountCredentials(
+      body.username,
+      body.password
+    );
+    if (!verified) {
+      throw new Error('Invalid username or password.');
+    }
+    const nextSession = {
+      signedIn: true,
+      authMethod: 'password',
+      accessToken: isGisAccessTokenFresh(session) ? session.accessToken : '',
+      expiresAtMs: isGisAccessTokenFresh(session) ? session.expiresAtMs : 0,
+      geminiGranted: Boolean(session?.geminiGranted),
+      geminiAccessToken: isGisGeminiTokenFresh(session)
+        ? session.geminiAccessToken
+        : '',
+      geminiExpiresAtMs: isGisGeminiTokenFresh(session)
+        ? session.geminiExpiresAtMs
+        : 0,
+      user: verified,
+    };
+    saveGisSession(nextSession);
+    const store = readStandaloneStore();
+    store.signedIn = true;
+    store.user = verified;
+    writeStandaloneStore(store);
+    if (isGisAccessTokenFresh(nextSession)) {
+      return syncBrowserDirectWithGoogleDrive(nextSession);
+    }
+    return fetchPublicReadOnlyPreservingSession(nextSession);
+  }
   if (url === '/api/auth/signout') {
     clearGisSessionOnManualSignOut();
     const store = readStandaloneStore();
@@ -4051,7 +4317,7 @@ async function handleGisDirectApi(url, options = {}) {
       } catch (err) {
         if (err?.isAuthExpired) {
           session = invalidateExpiredGisTokensOnly(session);
-          if (isInteractive) {
+          if (isInteractive && session.authMethod !== 'password') {
             return runWithGisAuthRetry(session, {}, (fresh) =>
               syncBrowserDirectWithGoogleDrive(fresh)
             );
@@ -4061,7 +4327,7 @@ async function handleGisDirectApi(url, options = {}) {
         throw err;
       }
     }
-    if (isInteractive) {
+    if (isInteractive && session.authMethod !== 'password') {
       return runWithGisAuthRetry(session, {}, (fresh) =>
         syncBrowserDirectWithGoogleDrive(fresh)
       );
@@ -4070,7 +4336,15 @@ async function handleGisDirectApi(url, options = {}) {
   }
 
   if (!session) {
-    throw new Error('Please sign in with Google to add or edit issues.');
+    throw new Error('Please sign in to add or edit issues.');
+  }
+
+  if (session.authMethod === 'password' && !isGisAccessTokenFresh(session)) {
+    const store = readStandaloneStore();
+    store.signedIn = true;
+    store.user = session.user;
+    writeStandaloneStore(store);
+    return handleStandaloneApi(url, options);
   }
 
   if (url === '/api/issues/insights' && method === 'POST') {
@@ -4373,7 +4647,36 @@ async function handleStandaloneApi(url, options = {}) {
     writeStandaloneStore(store);
     return { ok: true, ...store };
   }
+  if (url === '/api/auth/password-login' && method === 'POST') {
+    const verified = await verifyBrowserAccountCredentials(
+      body.username,
+      body.password
+    );
+    if (!verified) {
+      throw new Error('Invalid username or password.');
+    }
+    saveGisSession({
+      signedIn: true,
+      authMethod: 'password',
+      accessToken: '',
+      expiresAtMs: 0,
+      user: verified,
+    });
+    store.signedIn = true;
+    store.user = verified;
+    writeStandaloneStore(store);
+    return {
+      ok: true,
+      signedIn: true,
+      authMethod: 'password',
+      user: verified,
+      issues: store.issues || [],
+      latestInsights: store.latestInsights || null,
+      spreadsheetUrl: store.spreadsheetUrl || DEFAULT_SHEET_URL,
+    };
+  }
   if (url === '/api/auth/signout') {
+    clearGisSessionOnManualSignOut();
     store.signedIn = false;
     writeStandaloneStore(store);
     return {
@@ -4421,7 +4724,11 @@ async function handleStandaloneApi(url, options = {}) {
   }
   if (url === '/api/issues/batch' && method === 'POST') {
     const nowMs = Date.now();
-    let nextNum = Number(store.nextIssueNumber || 1001);
+    const maxNum = (store.issues || []).reduce(
+      (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
+      1000
+    );
+    let nextNum = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
     const attachments = (body.files || []).map((f) => ({
       id: crypto.randomUUID(),
       name: f.name,
@@ -4474,7 +4781,11 @@ async function handleStandaloneApi(url, options = {}) {
   }
   if (url === '/api/issues' && method === 'POST') {
     const now = new Date().toISOString();
-    const num = Number(store.nextIssueNumber || 1001);
+    const maxNum = (store.issues || []).reduce(
+      (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
+      1000
+    );
+    const num = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
     store.nextIssueNumber = num + 1;
     const attachments = (body.files || []).map((f) => ({
       id: crypto.randomUUID(),
@@ -4599,6 +4910,16 @@ async function handleStandaloneApi(url, options = {}) {
     return { ok: true, issue: target, ...store, syncedAt: store.lastSyncedAt };
   }
 
+  const deleteMatch = url.match(/^\/api\/issues\/([^/]+)$/);
+  if (deleteMatch && method === 'DELETE') {
+    const id = decodeURIComponent(deleteMatch[1]);
+    store.deletedIssueIds = store.deletedIssueIds || {};
+    store.deletedIssueIds[id] = new Date().toISOString();
+    store.issues = (store.issues || []).filter((i) => i.id !== id);
+    writeStandaloneStore(store);
+    return { ok: true, ...store, syncedAt: store.lastSyncedAt };
+  }
+
   return { ok: true, ...store };
 }
 
@@ -4614,6 +4935,23 @@ async function apiJson(url, options = {}) {
             ...args
           );
       });
+    if (url === '/api/auth/password-login' && method === 'POST') {
+      const verified = await verifyBrowserAccountCredentials(
+        body.username,
+        body.password
+      );
+      if (!verified) {
+        throw new Error('Invalid username or password.');
+      }
+      const synced = await callGas('gasSyncAll');
+      return {
+        ...synced,
+        ok: true,
+        signedIn: true,
+        authMethod: 'password',
+        user: verified,
+      };
+    }
     if (
       url === '/api/auth/status' ||
       url === '/api/auth/google-sso' ||
@@ -4801,9 +5139,109 @@ async function syncOnAppOpenOrResume(force = false, { interactive = false } = {}
   }
 }
 
-async function handleGoogleSignIn() {
+let pendingAuthWaiters = [];
+
+function setAuthLoginError(message = '') {
+  if (!els.authLoginError) return;
+  const clean = String(message || '').trim();
+  if (!clean) {
+    els.authLoginError.textContent = '';
+    els.authLoginError.classList.add('hidden');
+  } else {
+    els.authLoginError.textContent = clean;
+    els.authLoginError.classList.remove('hidden');
+  }
+}
+
+function openAuthLoginModal() {
+  if (!els.authLoginModal) {
+    return handleGoogleSignIn();
+  }
+  return new Promise((resolve) => {
+    setAuthLoginError('');
+    if (els.authPasswordInput) {
+      els.authPasswordInput.type = 'password';
+      els.authPasswordInput.value = '';
+    }
+    if (els.authTogglePasswordBtn) {
+      els.authTogglePasswordBtn.textContent = 'Show';
+    }
+    els.authLoginModal.classList.remove('hidden');
+    pendingAuthWaiters.push(resolve);
+    setTimeout(() => {
+      if (els.authUsernameInput && !els.authUsernameInput.value) {
+        els.authUsernameInput.focus();
+      } else {
+        els.authPasswordInput?.focus();
+      }
+    }, 30);
+  });
+}
+
+function closeAuthLoginModal(resultBool) {
+  els.authLoginModal?.classList.add('hidden');
+  setAuthLoginError('');
+  const waiters = pendingAuthWaiters.slice();
+  pendingAuthWaiters = [];
+  for (const w of waiters) w(Boolean(resultBool));
+}
+
+async function handlePasswordLoginSubmit(e) {
+  e.preventDefault();
+  const username = (els.authUsernameInput?.value || '').trim();
+  const password = els.authPasswordInput?.value || '';
+  if (!username) {
+    setAuthLoginError('Please enter your username.');
+    els.authUsernameInput?.focus();
+    return false;
+  }
+  if (!password) {
+    setAuthLoginError('Please enter your password.');
+    els.authPasswordInput?.focus();
+    return false;
+  }
+
+  setAuthLoginError('');
+  const submitSpan = els.authCredentialsSubmitBtn?.querySelector('span');
   try {
+    if (els.authCredentialsSubmitBtn) els.authCredentialsSubmitBtn.disabled = true;
+    if (els.authGoogleSsoBtn) els.authGoogleSsoBtn.disabled = true;
+    if (submitSpan) submitSpan.textContent = 'Signing in…';
+
+    const data = await apiJson('/api/auth/password-login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+
+    if (els.authPasswordInput) els.authPasswordInput.value = '';
+    applyServerState(data);
+    closeAuthLoginModal(true);
+
+    const roleSuffix = data.user?.role ? ` (${data.user.role})` : '';
+    const displayLabel = data.user?.username || username;
+    setSyncIndicator('ok', `Signed in as ${displayLabel}${roleSuffix}`);
+    showToast(`Signed in as ${displayLabel}${roleSuffix}!`);
+    return true;
+  } catch (err) {
+    setAuthLoginError(err.message || 'Invalid username or password.');
+    return false;
+  } finally {
+    if (els.authCredentialsSubmitBtn) els.authCredentialsSubmitBtn.disabled = false;
+    if (els.authGoogleSsoBtn) els.authGoogleSsoBtn.disabled = false;
+    if (submitSpan) submitSpan.textContent = 'Sign in with Username & Password';
+  }
+}
+
+async function handleGoogleSignIn() {
+  const googleModalSpan = els.authGoogleSsoBtn?.querySelector('span');
+  try {
+    setAuthLoginError('');
     els.headerSigninBtn.disabled = true;
+    if (els.authGoogleSsoBtn) els.authGoogleSsoBtn.disabled = true;
+    if (els.authCredentialsSubmitBtn) els.authCredentialsSubmitBtn.disabled = true;
+    if (googleModalSpan) {
+      googleModalSpan.textContent = 'Signing in with Google…';
+    }
     if (els.gateSigninBtn) {
       els.gateSigninBtn.disabled = true;
       const sp = els.gateSigninBtn.querySelector('span');
@@ -4816,6 +5254,7 @@ async function handleGoogleSignIn() {
     });
 
     applyServerState(data);
+    closeAuthLoginModal(true);
     setSyncIndicator('ok', 'Synced with Google Drive & Sheet');
     showToast(
       `Signed in as ${data.user?.email || 'Google User'}. Synced with Google Drive!`
@@ -4826,14 +5265,20 @@ async function handleGoogleSignIn() {
     }
     return true;
   } catch (err) {
+    setAuthLoginError(err.message || 'Google Sign-In could not complete.');
     showToast(err.message || 'Google Sign-In could not complete.');
     return false;
   } finally {
     els.headerSigninBtn.disabled = false;
+    if (els.authGoogleSsoBtn) els.authGoogleSsoBtn.disabled = false;
+    if (els.authCredentialsSubmitBtn) els.authCredentialsSubmitBtn.disabled = false;
+    if (googleModalSpan) {
+      googleModalSpan.textContent = 'Continue with Google Single Sign-On';
+    }
     if (els.gateSigninBtn) {
       els.gateSigninBtn.disabled = false;
       const sp = els.gateSigninBtn.querySelector('span');
-      if (sp) sp.textContent = 'Continue with Google Single Sign-On';
+      if (sp) sp.textContent = 'Sign in to CDK Issue Monitor';
     }
   }
 }
@@ -4843,8 +5288,8 @@ async function ensureSignedInBeforeWrite(issueId = null) {
     ? state.issues.find((i) => i.id === issueId)?.issueCode || ''
     : '';
   if (!state.signedIn) {
-    showToast('Sign in with Google to save changes to the shared tracker.');
-    const ok = await handleGoogleSignIn();
+    showToast('Sign in with Username & Password or Google to save changes.');
+    const ok = await openAuthLoginModal();
     if (!ok || !state.signedIn) return null;
   }
   if (!issueId) return true;
@@ -4968,6 +5413,12 @@ async function ensureGeminiPermissionBeforeParse() {
   const authed = await ensureSignedInBeforeWrite();
   if (!authed) return false;
   if (state.geminiGranted) return true;
+  if (
+    (state.user?.authMethod === 'password' || state.user?.username) &&
+    !isGisAccessTokenFresh(readGisSession())
+  ) {
+    return true;
+  }
   return openGeminiPermissionModal();
 }
 
@@ -5593,9 +6044,22 @@ function renderHeaderAndGate() {
     els.headerSigninBtn.classList.add('hidden');
     els.userChip.classList.remove('hidden');
 
-    const email = state.user?.email || state.user?.displayName || 'Google User';
-    els.userEmailLabel.textContent = email;
-    const initial = (state.user?.displayName || email || 'G').trim().charAt(0).toUpperCase();
+    const email = state.user?.email || state.user?.displayName || 'User';
+    const chipLabel = state.user?.username
+      ? state.user.role
+        ? `${state.user.username} • ${state.user.role}`
+        : state.user.username
+      : email;
+    els.userEmailLabel.textContent = chipLabel;
+    const initial = (
+      state.user?.username ||
+      state.user?.displayName ||
+      email ||
+      'U'
+    )
+      .trim()
+      .charAt(0)
+      .toUpperCase();
     els.userAvatarFallback.textContent = initial;
 
     if (state.user?.photoUrl) {
@@ -6377,8 +6841,43 @@ els.insightsReportContainer?.addEventListener('click', (e) => {
   }
 });
 
-els.headerSigninBtn.addEventListener('click', handleGoogleSignIn);
-els.gateSigninBtn.addEventListener('click', handleGoogleSignIn);
+els.headerSigninBtn.addEventListener('click', () => {
+  openAuthLoginModal();
+});
+els.gateSigninBtn?.addEventListener('click', () => {
+  openAuthLoginModal();
+});
+els.authCredentialsForm?.addEventListener('submit', handlePasswordLoginSubmit);
+els.authGoogleSsoBtn?.addEventListener('click', () => {
+  handleGoogleSignIn();
+});
+els.authTogglePasswordBtn?.addEventListener('click', () => {
+  if (!els.authPasswordInput) return;
+  const isHidden = els.authPasswordInput.type === 'password';
+  els.authPasswordInput.type = isHidden ? 'text' : 'password';
+  els.authTogglePasswordBtn.textContent = isHidden ? 'Hide' : 'Show';
+  els.authTogglePasswordBtn.setAttribute(
+    'aria-label',
+    isHidden ? 'Hide password' : 'Show password'
+  );
+});
+els.authModalCloseBtn?.addEventListener('click', () => {
+  closeAuthLoginModal(false);
+});
+els.authLoginModal?.addEventListener('click', (e) => {
+  if (e.target === els.authLoginModal) {
+    closeAuthLoginModal(false);
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (
+    e.key === 'Escape' &&
+    els.authLoginModal &&
+    !els.authLoginModal.classList.contains('hidden')
+  ) {
+    closeAuthLoginModal(false);
+  }
+});
 els.signoutBtn.addEventListener('click', handleSignOut);
 els.manualSyncBtn.addEventListener('click', () =>
   syncOnAppOpenOrResume(true, { interactive: true })

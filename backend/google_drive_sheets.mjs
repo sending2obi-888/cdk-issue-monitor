@@ -865,6 +865,53 @@ async function ensureAndSyncSpreadsheetBearer(token, rootFolderId, issues) {
 // Public Auth, Sync & Attachment APIs
 // ============================================================================
 
+const CONFIGURED_PASSWORD_ACCOUNTS = [
+  {
+    username: 'ObiOnyeador',
+    displayName: 'Obi Onyeador',
+    email: 'sending2obi@gmail.com',
+    role: 'Admin',
+    saltHex: '9f4b2e7c1d8a5063e4f9128ab73c65d1',
+    iterations: 60000,
+    derivedKeyHex:
+      'fa00cc48ee6cfd6b137f7df72201a2492b3283bded37105750da405a69e11edb',
+  },
+];
+
+export function verifyPasswordAccountCredentials(username = '', password = '') {
+  const cleanUser = String(username || '').trim();
+  const rawPass = String(password || '');
+  if (!cleanUser || !rawPass) return null;
+
+  for (const rec of CONFIGURED_PASSWORD_ACCOUNTS) {
+    if (rec.username.toLowerCase() === cleanUser.toLowerCase()) {
+      const saltBuf = Buffer.from(rec.saltHex, 'hex');
+      const expectedBuf = Buffer.from(rec.derivedKeyHex, 'hex');
+      const actualBuf = crypto.pbkdf2Sync(
+        rawPass,
+        saltBuf,
+        rec.iterations,
+        expectedBuf.length,
+        'sha256'
+      );
+      if (
+        actualBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(actualBuf, expectedBuf)
+      ) {
+        return {
+          username: rec.username,
+          displayName: rec.displayName,
+          email: rec.email,
+          role: rec.role,
+          isAdmin: rec.role.toLowerCase() === 'admin',
+        };
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 export function isSessionSignedIn() {
   return getSetting('sso_signed_in', 'false') === 'true';
 }
@@ -872,20 +919,32 @@ export function isSessionSignedIn() {
 export async function getAuthAndSyncStatus() {
   const cli = await detectConnectedGoogleAccount();
   const signedIn = isSessionSignedIn();
-  const email = signedIn ? cli.email || getSetting('signed_in_email', '') : '';
-  const displayName = signedIn
-    ? cli.displayName || getSetting('signed_in_name', '')
+  const authMethod = signedIn ? getSetting('signed_in_auth_method', 'google') : '';
+  const username = signedIn ? getSetting('signed_in_username', '') : '';
+  const role = signedIn ? getSetting('signed_in_role', '') : '';
+  const email = signedIn
+    ? getSetting('signed_in_email', '') || cli.email
     : '';
-  const photoUrl = signedIn ? cli.photoUrl || getSetting('signed_in_photo', '') : '';
+  const displayName = signedIn
+    ? getSetting('signed_in_name', '') || cli.displayName || username || email
+    : '';
+  const photoUrl = signedIn
+    ? getSetting('signed_in_photo', '') || cli.photoUrl
+    : '';
 
   return {
     signedIn,
+    authMethod,
     zeroKeySsoReady: cli.available,
     user: signedIn
       ? {
           email,
           displayName,
           photoUrl,
+          username,
+          role,
+          isAdmin: role.toLowerCase() === 'admin',
+          authMethod,
         }
       : null,
     driveFolderId: getSetting('drive_folder_id', ''),
@@ -897,6 +956,48 @@ export async function getAuthAndSyncStatus() {
 }
 
 /**
+ * Signs in using configured Username & Password credentials (e.g. Admin account)
+ * and syncs with Google Drive & Google Sheets if connected.
+ */
+export async function signInWithPasswordCredentials({ username = '', password = '' } = {}) {
+  const verified = verifyPasswordAccountCredentials(username, password);
+  if (!verified) {
+    const err = new Error('Invalid username or password.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  setSetting('sso_signed_in', 'true');
+  setSetting('signed_in_auth_method', 'password');
+  setSetting('signed_in_username', verified.username);
+  setSetting('signed_in_role', verified.role);
+  setSetting('signed_in_email', verified.email);
+  setSetting('signed_in_name', verified.displayName);
+  setSetting('signed_in_photo', '');
+
+  let syncRes = {};
+  try {
+    syncRes = await syncAllWithGoogleDrive({ forceEnsureSpreadsheet: false });
+  } catch {}
+
+  return {
+    ok: true,
+    signedIn: true,
+    authMethod: 'password',
+    user: {
+      email: verified.email,
+      displayName: verified.displayName,
+      photoUrl: '',
+      username: verified.username,
+      role: verified.role,
+      isAdmin: verified.isAdmin,
+      authMethod: 'password',
+    },
+    ...syncRes,
+  };
+}
+
+/**
  * Signs in with Google Single Sign-On (zero API keys / zero OAuth keys) and immediately
  * initializes the Google Drive database + Google Spreadsheet in the user's Google Drive.
  */
@@ -904,6 +1005,9 @@ export async function signInWithGoogleZeroKey({ bearerToken = '', emailHint = ''
   if (bearerToken) {
     const profile = await fetchGoogleUserInfoBearer(bearerToken);
     setSetting('sso_signed_in', 'true');
+    setSetting('signed_in_auth_method', 'google');
+    setSetting('signed_in_username', '');
+    setSetting('signed_in_role', '');
     setSetting('signed_in_email', profile.email);
     setSetting('signed_in_name', profile.displayName);
     setSetting('signed_in_photo', profile.photoUrl || '');
@@ -914,7 +1018,8 @@ export async function signInWithGoogleZeroKey({ bearerToken = '', emailHint = ''
     return {
       ok: true,
       signedIn: true,
-      user: profile,
+      authMethod: 'google',
+      user: { ...profile, authMethod: 'google' },
       ...syncRes,
     };
   }
@@ -928,6 +1033,9 @@ export async function signInWithGoogleZeroKey({ bearerToken = '', emailHint = ''
   const finalName = cli.displayName || nameHint || finalEmail;
 
   setSetting('sso_signed_in', 'true');
+  setSetting('signed_in_auth_method', 'google');
+  setSetting('signed_in_username', '');
+  setSetting('signed_in_role', '');
   setSetting('signed_in_email', finalEmail);
   setSetting('signed_in_name', finalName);
   setSetting('signed_in_photo', cli.photoUrl || '');
@@ -947,10 +1055,12 @@ export async function signInWithGoogleZeroKey({ bearerToken = '', emailHint = ''
   return {
     ok: true,
     signedIn: true,
+    authMethod: 'google',
     user: {
       email: getSetting('signed_in_email', finalEmail),
       displayName: getSetting('signed_in_name', finalName),
       photoUrl: getSetting('signed_in_photo', ''),
+      authMethod: 'google',
     },
     ...syncRes,
   };
@@ -958,6 +1068,9 @@ export async function signInWithGoogleZeroKey({ bearerToken = '', emailHint = ''
 
 export function signOutSession() {
   setSetting('sso_signed_in', 'false');
+  setSetting('signed_in_auth_method', '');
+  setSetting('signed_in_username', '');
+  setSetting('signed_in_role', '');
   return { ok: true, signedIn: false };
 }
 

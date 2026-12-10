@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cdk_issue_monitor/main.dart';
@@ -5,6 +7,7 @@ import 'package:cdk_issue_monitor/models/cdk_gemini_insights.dart';
 import 'package:cdk_issue_monitor/models/cdk_issue.dart';
 import 'package:cdk_issue_monitor/screens/gemini_insights_screen.dart';
 import 'package:cdk_issue_monitor/screens/report_issue_screen.dart';
+import 'package:cdk_issue_monitor/services/auth_credentials.dart';
 import 'package:cdk_issue_monitor/services/cdk_sync_service.dart';
 
 void main() {
@@ -221,5 +224,110 @@ void main() {
     expect(signedOutSnapshot['signedIn'], isFalse);
     svc.applyLocalStoreMapForTest(signedOutSnapshot);
     expect(svc.signedIn, isFalse);
+  });
+
+  test('PBKDF2-HMAC-SHA256 verifier rejects invalid passwords and persists Admin password session until signOut',
+      () async {
+    // Verify RFC-compliant PBKDF2-HMAC-SHA256 derivation deterministic vector
+    final dk = derivePbkdf2Sha256(
+      password: 'password',
+      salt: Uint8List.fromList(utf8.encode('salt')),
+      iterations: 2,
+    );
+    final dkHex = dk.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    expect(
+      dkHex,
+      'ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43',
+    );
+
+    // Reject unknown user or wrong password
+    expect(
+      verifyLocalAccountCredentials(
+        username: 'ObiOnyeador',
+        password: 'wrong-password',
+      ),
+      isNull,
+    );
+    expect(
+      verifyLocalAccountCredentials(
+        username: 'UnknownAccount',
+        password: 'wrong-password',
+      ),
+      isNull,
+    );
+
+    // Persist Admin password session indefinitely across restarts until manual signOut
+    final svc = CdkSyncService.instance;
+    addTearDown(() async {
+      await svc.signOut();
+    });
+
+    svc.applyLocalStoreMapForTest(<String, dynamic>{
+      'signedIn': true,
+      'authMethod': 'password',
+      'username': 'ObiOnyeador',
+      'userRole': 'Admin',
+      'userEmail': 'sending2obi@gmail.com',
+      'userName': 'Obi Onyeador',
+    });
+    expect(svc.signedIn, isTrue);
+    expect(svc.authMethod, 'password');
+    expect(svc.username, 'ObiOnyeador');
+    expect(svc.userRole, 'Admin');
+    expect(svc.isAdmin, isTrue);
+    expect(svc.accountDisplayLabel, 'ObiOnyeador • Admin');
+
+    final snapshot = svc.buildLocalStoreMapForTest();
+    expect(snapshot['authMethod'], 'password');
+    expect(snapshot['username'], 'ObiOnyeador');
+    expect(snapshot['userRole'], 'Admin');
+
+    await svc.signOut();
+    expect(svc.signedIn, isFalse);
+    expect(svc.authMethod, isEmpty);
+    expect(svc.username, isEmpty);
+    expect(svc.isAdmin, isFalse);
+  });
+
+  testWidgets('Tapping Sign in opens dual Sign-In modal with Username & Password and Google SSO',
+      (WidgetTester tester) async {
+    final svc = CdkSyncService.instance;
+    svc.applyLocalStoreMapForTest(<String, dynamic>{'signedIn': false});
+    addTearDown(() {
+      svc.applyLocalStoreMapForTest(<String, dynamic>{'signedIn': false});
+    });
+
+    await tester.pumpWidget(const CdkIssueMonitorApp());
+    await tester.pump();
+
+    await tester.tap(find.text('Sign in').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.text('Sign in to CDK Issue Monitor'), findsOneWidget);
+    expect(find.byKey(const Key('login_username_field')), findsOneWidget);
+    expect(find.byKey(const Key('login_password_field')), findsOneWidget);
+    expect(find.byKey(const Key('login_credentials_submit_btn')), findsOneWidget);
+    expect(find.byKey(const Key('login_google_sso_btn')), findsOneWidget);
+    expect(find.text('Continue with Google Single Sign-On'), findsOneWidget);
+
+    // Submitting wrong credentials shows validation error inside dialog
+    await tester.enterText(
+      find.byKey(const Key('login_username_field')),
+      'ObiOnyeador',
+    );
+    await tester.enterText(
+      find.byKey(const Key('login_password_field')),
+      'NotTheRightPassword',
+    );
+    await tester.tap(find.byKey(const Key('login_credentials_submit_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Invalid username or password.'), findsOneWidget);
+    expect(svc.signedIn, isFalse);
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pump();
   });
 }

@@ -22,6 +22,7 @@ import {
   getAuthAndSyncStatus,
   isSessionSignedIn,
   signInWithGoogleZeroKey,
+  signInWithPasswordCredentials,
   signOutSession,
   syncAllWithGoogleDrive,
   uploadAttachmentToGoogleDrive,
@@ -272,6 +273,31 @@ const server = http.createServer(async (req, res) => {
         issues: listAllIssues(),
         latestInsights: getLatestInsightsLocal(),
       });
+      return;
+    }
+
+    // 2b. Username & Password Login (e.g. Admin credentials)
+    if (req.method === 'POST' && pathname === '/api/auth/password-login') {
+      const body = await readJsonBody(req);
+      try {
+        const loginRes = await signInWithPasswordCredentials({
+          username: body.username || '',
+          password: body.password || '',
+        });
+        const status = await getAuthAndSyncStatus();
+        sendJson(res, 200, {
+          ok: true,
+          ...loginRes,
+          ...status,
+          issues: listAllIssues(),
+          latestInsights: getLatestInsightsLocal(),
+        });
+      } catch (authErr) {
+        sendJson(res, authErr.statusCode || 401, {
+          ok: false,
+          error: authErr.message || 'Invalid username or password.',
+        });
+      }
       return;
     }
 

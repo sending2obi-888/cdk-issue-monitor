@@ -76,6 +76,10 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    CdkSyncService.instance.interactiveSignInPrompt = () async {
+      if (!mounted) return false;
+      return _showSignInDialog(context);
+    };
     CdkSyncService.instance.addListener(_maybePromptGeminiPermission);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybePromptGeminiPermission();
@@ -85,6 +89,7 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    CdkSyncService.instance.interactiveSignInPrompt = null;
     CdkSyncService.instance.removeListener(_maybePromptGeminiPermission);
     super.dispose();
   }
@@ -94,6 +99,16 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       CdkSyncService.instance.onAppResumed();
     }
+  }
+
+  Future<bool> _showSignInDialog(BuildContext context) async {
+    final svc = CdkSyncService.instance;
+    if (svc.signedIn) return true;
+    final signedInOk = await showDialog<bool>(
+      context: context,
+      builder: (_) => _SignInDialog(parentContext: context),
+    );
+    return signedInOk == true && svc.signedIn;
   }
 
   void _maybePromptGeminiPermission() {
@@ -341,13 +356,13 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                       const SizedBox(width: 8),
                     ],
                     PopupMenuButton<String>(
-                      tooltip: svc.userEmail.isNotEmpty
-                          ? svc.userEmail
-                          : 'Account menu',
+                      tooltip: svc.accountDisplayLabel,
                       onSelected: (v) {
                         if (v == 'open_sheet' &&
                             svc.spreadsheetUrl.isNotEmpty) {
                           _openSpreadsheet(svc.spreadsheetUrl);
+                        } else if (v == 'connect_google') {
+                          svc.signInWithGoogle();
                         } else if (v == 'gemini_perm') {
                           _showGeminiPermissionDialog(context);
                         } else if (v == 'signout') {
@@ -374,10 +389,7 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                               radius: 13,
                               backgroundColor: const Color(0xFF12233D),
                               child: Text(
-                                (svc.userEmail.isNotEmpty
-                                        ? svc.userEmail[0]
-                                        : 'G')
-                                    .toUpperCase(),
+                                svc.accountAvatarInitial,
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 11.5,
@@ -389,11 +401,9 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                               const SizedBox(width: 8),
                               ConstrainedBox(
                                 constraints:
-                                    const BoxConstraints(maxWidth: 155),
+                                    const BoxConstraints(maxWidth: 165),
                                 child: Text(
-                                  svc.userEmail.isNotEmpty
-                                      ? svc.userEmail
-                                      : 'Signed In',
+                                  svc.accountDisplayLabel,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -413,18 +423,32 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                         ),
                       ),
                       itemBuilder: (_) => [
-                        if (svc.userEmail.isNotEmpty)
-                          PopupMenuItem<String>(
-                            enabled: false,
-                            child: Text(
-                              svc.userEmail,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: cs.onSurface,
+                        PopupMenuItem<String>(
+                          enabled: false,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                svc.accountDisplayLabel,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: cs.onSurface,
+                                ),
                               ),
-                            ),
+                              if (svc.username.isNotEmpty &&
+                                  svc.userEmail.isNotEmpty)
+                                Text(
+                                  svc.userEmail,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                            ],
                           ),
+                        ),
                         if (svc.spreadsheetUrl.isNotEmpty && isCompactPhone)
                           const PopupMenuItem<String>(
                             value: 'open_sheet',
@@ -433,6 +457,18 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                                 Icon(Icons.table_chart_outlined, size: 18),
                                 SizedBox(width: 8),
                                 Text('Open Google Sheet'),
+                              ],
+                            ),
+                          ),
+                        if (svc.authMethod == 'password' &&
+                            svc.accessToken.isEmpty)
+                          const PopupMenuItem<String>(
+                            value: 'connect_google',
+                            child: Row(
+                              children: [
+                                Icon(Icons.cloud_sync_outlined, size: 18),
+                                SizedBox(width: 8),
+                                Text('Link Google Drive Sync'),
                               ],
                             ),
                           ),
@@ -474,7 +510,9 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                     SizedBox(
                       height: 38,
                       child: FilledButton.tonalIcon(
-                        onPressed: svc.isBusy ? null : svc.signInWithGoogle,
+                        onPressed: svc.isBusy
+                            ? null
+                            : () => _showSignInDialog(context),
                         style: FilledButton.styleFrom(
                           padding: EdgeInsets.symmetric(
                             horizontal: isCompactPhone ? 12 : 14,
@@ -508,28 +546,32 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                 children: [
                   Divider(height: 1, color: cs.outlineVariant),
                   if (!svc.signedIn)
-                    Container(
-                      width: double.infinity,
-                      color: const Color(0xFFEFF6FF),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 7),
-                      child: Row(
-                        children: [
-                          Icon(Icons.visibility_outlined,
-                              size: 16, color: cs.primary),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Viewing live shared tickets (${svc.issues.length}) • Sign in with Google to add or edit',
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: cs.primary,
+                    InkWell(
+                      onTap:
+                          svc.isBusy ? null : () => _showSignInDialog(context),
+                      child: Container(
+                        width: double.infinity,
+                        color: const Color(0xFFEFF6FF),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 7),
+                        child: Row(
+                          children: [
+                            Icon(Icons.visibility_outlined,
+                                size: 16, color: cs.primary),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Viewing live shared tickets (${svc.issues.length}) • Sign in to add or edit',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: cs.primary,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                 ],
@@ -621,6 +663,276 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                 ),
         );
       },
+    );
+  }
+}
+
+class _SignInDialog extends StatefulWidget {
+  const _SignInDialog({required this.parentContext});
+
+  final BuildContext parentContext;
+
+  @override
+  State<_SignInDialog> createState() => _SignInDialogState();
+}
+
+class _SignInDialogState extends State<_SignInDialog> {
+  final TextEditingController _usernameCtrl = TextEditingController();
+  final TextEditingController _passwordCtrl = TextEditingController();
+  bool _obscurePassword = true;
+  bool _submitting = false;
+  String? _errorMsg;
+
+  @override
+  void dispose() {
+    _usernameCtrl.dispose();
+    _passwordCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleCredentialsLogin() async {
+    final svc = CdkSyncService.instance;
+    final uname = _usernameCtrl.text.trim();
+    final pwd = _passwordCtrl.text;
+    if (uname.isEmpty || pwd.isEmpty) {
+      setState(() {
+        _errorMsg = 'Please enter both username and password.';
+      });
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _errorMsg = null;
+    });
+    final ok = await svc.signInWithCredentials(
+      username: uname,
+      password: pwd,
+    );
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop(true);
+      if (widget.parentContext.mounted) {
+        ScaffoldMessenger.of(widget.parentContext).showSnackBar(
+          SnackBar(
+            content: Text('Signed in as ${svc.accountDisplayLabel}!'),
+          ),
+        );
+      }
+    } else {
+      setState(() {
+        _submitting = false;
+        _errorMsg = svc.lastError ?? 'Invalid username or password.';
+      });
+    }
+  }
+
+  Future<void> _handleGoogleSsoLogin() async {
+    final svc = CdkSyncService.instance;
+    setState(() {
+      _submitting = true;
+      _errorMsg = null;
+    });
+    final ok = await svc.signInWithGoogle();
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop(true);
+      if (widget.parentContext.mounted) {
+        ScaffoldMessenger.of(widget.parentContext).showSnackBar(
+          SnackBar(
+            content: Text('Signed in with Google as ${svc.userEmail}!'),
+          ),
+        );
+      }
+    } else {
+      setState(() {
+        _submitting = false;
+        _errorMsg =
+            svc.lastError ?? 'Google Single Sign-On did not complete.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(22, 20, 14, 0),
+      contentPadding: const EdgeInsets.fromLTRB(22, 14, 22, 20),
+      title: Row(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: const Color(0xFF12233D),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Icon(
+              Icons.lock_open_rounded,
+              color: Colors.white,
+              size: 18,
+            ),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'Sign in to CDK Issue Monitor',
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Close',
+            onPressed:
+                _submitting ? null : () => Navigator.of(context).pop(false),
+            icon: const Icon(Icons.close_rounded, size: 20),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Sign in with your Username & Password or Google Single Sign-On. Your login stays active until you manually sign out.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.4,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                key: const Key('login_username_field'),
+                controller: _usernameCtrl,
+                enabled: !_submitting,
+                autofillHints: const [AutofillHints.username],
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(
+                  labelText: 'Username',
+                  prefixIcon: Icon(Icons.person_outline_rounded),
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('login_password_field'),
+                controller: _passwordCtrl,
+                enabled: !_submitting,
+                obscureText: _obscurePassword,
+                autofillHints: const [AutofillHints.password],
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _handleCredentialsLogin(),
+                decoration: InputDecoration(
+                  labelText: 'Password',
+                  prefixIcon: const Icon(Icons.key_rounded),
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                  suffixIcon: IconButton(
+                    tooltip:
+                        _obscurePassword ? 'Show password' : 'Hide password',
+                    onPressed: () {
+                      setState(() {
+                        _obscurePassword = !_obscurePassword;
+                      });
+                    },
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      size: 20,
+                    ),
+                  ),
+                ),
+              ),
+              if (_errorMsg != null && _errorMsg!.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.errorContainer,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    _errorMsg!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: cs.onErrorContainer,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                key: const Key('login_credentials_submit_btn'),
+                onPressed: _submitting ? null : _handleCredentialsLogin,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+                icon: _submitting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.login_rounded, size: 18),
+                label: const Text(
+                  'Sign in with Username & Password',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(child: Divider(color: cs.outlineVariant)),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      'OR',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  Expanded(child: Divider(color: cs.outlineVariant)),
+                ],
+              ),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                key: const Key('login_google_sso_btn'),
+                onPressed: _submitting ? null : _handleGoogleSsoLogin,
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+                icon: const Icon(
+                  Icons.account_circle_outlined,
+                  size: 19,
+                ),
+                label: const Text(
+                  'Continue with Google Single Sign-On',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

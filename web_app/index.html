@@ -95,13 +95,12 @@
         </a>
 
         <button type="button" id="header-google-signin-btn" class="google-sso-btn">
-          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
-            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
-            <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
-            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+            <polyline points="10 17 15 12 10 7"/>
+            <line x1="15" y1="12" x2="3" y2="12"/>
           </svg>
-          <span>Sign in with Google</span>
+          <span>Sign in</span>
         </button>
 
         <div id="signed-in-user-chip" class="user-chip hidden">
@@ -487,6 +486,70 @@
         <a id="lightbox-drive-link" href="#" target="_blank" rel="noopener noreferrer">Open in Google Drive ↗</a>
         <button type="button" id="lightbox-close-btn" class="toast-action-btn">Close</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Unified Sign-In Modal (Username & Password + Google Single Sign-On) -->
+  <div id="auth-login-modal" class="lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-login-modal-title">
+    <div class="auth-modal-card">
+      <div class="auth-modal-head">
+        <h2 id="auth-login-modal-title" style="margin: 0; font-size: 1.15rem; color: var(--ink-strong);">
+          Sign in to CDK Issue Monitor
+        </h2>
+        <button type="button" id="auth-modal-close-btn" class="remove-file-btn" aria-label="Close sign in dialog">✕</button>
+      </div>
+      <p style="margin: 0 0 14px; font-size: 0.85rem; color: var(--ink-muted); line-height: 1.45;">
+        Sign in with your Username &amp; Password or Google Single Sign-On. Your session stays active until you manually sign out.
+      </p>
+
+      <form id="auth-credentials-form" novalidate>
+        <div class="field-group" style="margin-bottom: 12px;">
+          <label class="field-label" for="auth-username-input">Username</label>
+          <input
+            type="text"
+            id="auth-username-input"
+            class="text-input"
+            placeholder="Enter username"
+            autocomplete="username"
+            required
+          />
+        </div>
+
+        <div class="field-group" style="margin-bottom: 12px;">
+          <label class="field-label" for="auth-password-input">Password</label>
+          <div class="password-field-wrap">
+            <input
+              type="password"
+              id="auth-password-input"
+              class="text-input"
+              placeholder="Enter password"
+              autocomplete="current-password"
+              required
+            />
+            <button type="button" id="auth-toggle-password-btn" class="password-toggle-btn" aria-label="Show password">
+              Show
+            </button>
+          </div>
+        </div>
+
+        <div id="auth-login-error" class="auth-error-box hidden" role="alert"></div>
+
+        <button type="submit" id="auth-credentials-submit-btn" class="primary-btn" style="width: 100%; justify-content: center; margin-top: 14px;">
+          <span>Sign in with Username &amp; Password</span>
+        </button>
+      </form>
+
+      <div class="auth-divider">OR</div>
+
+      <button type="button" id="auth-google-sso-btn" class="google-sso-btn" style="width: 100%; justify-content: center; padding: 10px 14px;">
+        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
+          <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.13-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
+          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+        </svg>
+        <span>Continue with Google Single Sign-On</span>
+      </button>
     </div>
   </div>
 

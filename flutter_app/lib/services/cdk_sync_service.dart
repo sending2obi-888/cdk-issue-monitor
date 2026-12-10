@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import '../models/cdk_gemini_insights.dart';
 import '../models/cdk_issue.dart';
+import 'auth_credentials.dart';
 import 'web_bridge_stub.dart'
     if (dart.library.js_interop) 'web_bridge_web.dart';
 
@@ -78,6 +79,13 @@ class CdkSyncService extends ChangeNotifier {
 
   static const Duration _proactiveTokenRefreshAge = Duration(minutes: 45);
 
+  /// Optional UI callback registered by HomeShell so write actions while signed out
+  /// open the dual Username/Password + Google Single Sign-On dialog.
+  Future<bool> Function()? interactiveSignInPrompt;
+
+  String _authMethod = ''; // 'google' | 'password' | ''
+  String _username = '';
+  String _userRole = '';
   String _userEmail = '';
   String _userName = '';
   String _userPhotoUrl = '';
@@ -106,14 +114,32 @@ class CdkSyncService extends ChangeNotifier {
   bool get signedIn => _signedIn;
   bool get isBusy => _isBusy;
   bool get isSyncing => _isSyncing;
+  String get authMethod => _authMethod;
+  String get username => _username;
+  String get userRole => _userRole;
+  bool get isAdmin => _userRole.toLowerCase() == 'admin';
   String get userEmail => _userEmail;
   String get userName => _userName;
   String get userPhotoUrl => _userPhotoUrl;
+  String get accountDisplayLabel {
+    if (_username.isNotEmpty) {
+      return _userRole.isNotEmpty ? '$_username • $_userRole' : _username;
+    }
+    return _userEmail.isNotEmpty ? _userEmail : 'Signed In';
+  }
+
+  String get accountAvatarInitial {
+    if (_username.isNotEmpty) return _username[0].toUpperCase();
+    if (_userEmail.isNotEmpty) return _userEmail[0].toUpperCase();
+    return 'U';
+  }
+
   String get accessToken => _accessToken;
   String get geminiAccessToken => _geminiAccessToken;
   bool get geminiPermissionGranted => _geminiPermissionGranted;
   bool get shouldShowStartupGeminiPermissionPrompt =>
       _signedIn &&
+      _authMethod != 'password' &&
       !_geminiPermissionGranted &&
       !_geminiPromptShownThisSession;
   String get spreadsheetUrl => _spreadsheetUrl;
@@ -180,11 +206,15 @@ class CdkSyncService extends ChangeNotifier {
     final saved = readWebAuthSessionBridge();
     if (saved == null) return;
     final wasSignedIn = saved['signedIn'] == true ||
-        (saved['userEmail'] ?? '').toString().trim().isNotEmpty;
+        (saved['userEmail'] ?? '').toString().trim().isNotEmpty ||
+        (saved['username'] ?? '').toString().trim().isNotEmpty;
     if (wasSignedIn) {
       _signedIn = true;
+      _authMethod = (saved['authMethod'] ?? '').toString();
+      _username = (saved['username'] ?? '').toString();
+      _userRole = (saved['userRole'] ?? '').toString();
       _userEmail = (saved['userEmail'] ?? _userEmail).toString();
-      _userName = (saved['userName'] ?? _userEmail).toString();
+      _userName = (saved['userName'] ?? (_username.isNotEmpty ? _username : _userEmail)).toString();
       _userPhotoUrl = (saved['userPhotoUrl'] ?? '').toString();
       _geminiPermissionGranted = saved['geminiPermissionGranted'] == true;
       notifyListeners();
@@ -199,6 +229,9 @@ class CdkSyncService extends ChangeNotifier {
     }
     writeWebAuthSessionBridge(<String, dynamic>{
       'signedIn': true,
+      'authMethod': _authMethod,
+      'username': _username,
+      'userRole': _userRole,
       'userEmail': _userEmail,
       'userName': _userName,
       'userPhotoUrl': _userPhotoUrl,
@@ -223,7 +256,7 @@ class CdkSyncService extends ChangeNotifier {
 
     await _loadAndroidLocalStore();
     await _ensureFreshDriveAccessToken(forceInvalidate: false);
-    await syncOnAppOpen(pushAfterMerge: _signedIn);
+    await syncOnAppOpen(pushAfterMerge: _signedIn && _accessToken.isNotEmpty);
     _startForegroundPolling();
   }
 
@@ -234,7 +267,7 @@ class CdkSyncService extends ChangeNotifier {
       await _ensureFreshDriveAccessToken(forceInvalidate: _accessToken.isNotEmpty);
     }
     if (!_isSyncing && !_isBusy) {
-      await syncOnAppOpen(pushAfterMerge: _signedIn);
+      await syncOnAppOpen(pushAfterMerge: _signedIn && _accessToken.isNotEmpty);
     }
   }
 
@@ -288,8 +321,14 @@ class CdkSyncService extends ChangeNotifier {
       if (restored != null) {
         if (restored['signedIn'] == true) {
           _signedIn = true;
+          final method = (restored['authMethod'] ?? '').toString().trim();
+          final uname = (restored['username'] ?? '').toString().trim();
+          final role = (restored['role'] ?? '').toString().trim();
           final em = (restored['email'] ?? '').toString().trim();
           final nm = (restored['displayName'] ?? '').toString().trim();
+          if (method.isNotEmpty) _authMethod = method;
+          if (uname.isNotEmpty) _username = uname;
+          if (role.isNotEmpty) _userRole = role;
           if (em.isNotEmpty) _userEmail = em;
           if (nm.isNotEmpty) _userName = nm;
           if (restored['geminiGranted'] == true) {
@@ -310,7 +349,7 @@ class CdkSyncService extends ChangeNotifier {
             notifyListeners();
             return true;
           }
-          // Transient offline/network failure: keep _signedIn = true permanently!
+          // Transient offline/network failure or password-only device: keep _signedIn = true!
           notifyListeners();
         }
       }
@@ -370,6 +409,9 @@ class CdkSyncService extends ChangeNotifier {
     if (savedSheetId.isNotEmpty) _spreadsheetId = savedSheetId;
     if (savedSheetUrl.isNotEmpty) _spreadsheetUrl = savedSheetUrl;
     _refreshToken = (map['refreshToken'] ?? '').toString();
+    _authMethod = (map['authMethod'] ?? '').toString();
+    _username = (map['username'] ?? '').toString();
+    _userRole = (map['userRole'] ?? '').toString();
     _userEmail = (map['userEmail'] ?? '').toString();
     _userName = (map['userName'] ?? '').toString();
     _userPhotoUrl = (map['userPhotoUrl'] ?? '').toString();
@@ -377,7 +419,8 @@ class CdkSyncService extends ChangeNotifier {
       _signedIn = map['signedIn'] == true;
     } else {
       // Backwards-compatible upgrade from older builds: keep existing signed-in users logged in
-      _signedIn = _userEmail.trim().isNotEmpty;
+      _signedIn =
+          _userEmail.trim().isNotEmpty || _username.trim().isNotEmpty;
     }
     if (map['geminiPermissionGranted'] == true) {
       _geminiPermissionGranted = true;
@@ -405,6 +448,9 @@ class CdkSyncService extends ChangeNotifier {
   Map<String, dynamic> _buildLocalStoreMap() {
     return <String, dynamic>{
       'signedIn': _signedIn,
+      'authMethod': _authMethod,
+      'username': _username,
+      'userRole': _userRole,
       'driveFolderId': _driveRootFolderId,
       'attachmentsFolderId': _driveAttFolderId,
       'driveDbFileId': _driveDbFileId,
@@ -449,6 +495,94 @@ class CdkSyncService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Signs in using configured Username & Password credentials (e.g. Admin `ObiOnyeador`)
+  /// and persists the session indefinitely until manual Sign out or app data deletion.
+  Future<bool> signInWithCredentials({
+    required String username,
+    required String password,
+  }) async {
+    if (_isBusy) return false;
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+
+    try {
+      final verified = verifyLocalAccountCredentials(
+        username: username,
+        password: password,
+      );
+      if (verified == null) {
+        _lastError = 'Invalid username or password.';
+        return false;
+      }
+
+      // If connected to a sync backend server, also authenticate the backend session
+      if (apiBaseUrl.isNotEmpty) {
+        try {
+          final res = await http
+              .post(
+                Uri.parse('$apiBaseUrl/api/auth/password-login'),
+                headers: _jsonHeaders(),
+                body: jsonEncode({
+                  'username': verified.username,
+                  'password': password,
+                }),
+              )
+              .timeout(const Duration(seconds: 15));
+          if (res.statusCode == 200) {
+            final data = jsonDecode(res.body) as Map<String, dynamic>;
+            _applyBackendPayload(data);
+          }
+        } catch (_) {}
+      }
+
+      _signedIn = true;
+      _authMethod = 'password';
+      _username = verified.username;
+      _userRole = verified.role;
+      _userName = verified.displayName;
+      _userEmail = verified.email;
+      _userPhotoUrl = '';
+      _lastError = null;
+
+      if (!kIsWeb) {
+        try {
+          final nativeRes = await _nativeChannel.invokeMapMethod<String, dynamic>(
+            'savePasswordSession',
+            <String, dynamic>{
+              'username': verified.username,
+              'displayName': verified.displayName,
+              'email': verified.email,
+              'role': verified.role,
+            },
+          );
+          final tok = (nativeRes?['accessToken'] ?? '').toString();
+          if (tok.isNotEmpty) {
+            _accessToken = tok;
+            _accessTokenMintedAt = DateTime.now();
+          }
+          final gemTok = (nativeRes?['geminiAccessToken'] ?? '').toString();
+          if (gemTok.isNotEmpty) {
+            _geminiAccessToken = gemTok;
+            _geminiTokenMintedAt = DateTime.now();
+            _geminiPermissionGranted = true;
+          }
+        } catch (_) {}
+      }
+
+      _persistWebAuthSession();
+      await _saveAndroidLocalStore();
+      await syncOnAppOpen(pushAfterMerge: _accessToken.isNotEmpty);
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
   Future<bool> signInWithGoogle() async {
     if (_isBusy) return false;
     _isBusy = true;
@@ -467,6 +601,9 @@ class CdkSyncService extends ChangeNotifier {
         final tok = (nativeRes['accessToken'] ?? '').toString();
         if (nativeRes['signedIn'] == true && tok.isNotEmpty) {
           _signedIn = true;
+          _authMethod = 'google';
+          _username = '';
+          _userRole = '';
           _userEmail = (nativeRes['email'] ?? '').toString();
           _userName = (nativeRes['displayName'] ?? _userEmail).toString();
           _accessToken = tok;
@@ -545,6 +682,9 @@ class CdkSyncService extends ChangeNotifier {
         .timeout(const Duration(seconds: 25));
     if (res.statusCode == 200) {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
+      _authMethod = 'google';
+      _username = '';
+      _userRole = '';
       _applyBackendPayload(data);
       _persistWebAuthSession();
       await _saveAndroidLocalStore();
@@ -559,14 +699,22 @@ class CdkSyncService extends ChangeNotifier {
     if (data['signedIn'] == true) {
       _signedIn = true;
     }
+    final method = (data['authMethod'] ?? '').toString();
+    if (method.isNotEmpty) _authMethod = method;
     if (data['user'] is Map) {
       final u = Map<String, dynamic>.from(data['user'] as Map);
       final em = (u['email'] ?? '').toString();
       final nm = (u['displayName'] ?? '').toString();
       final pic = (u['photoUrl'] ?? '').toString();
+      final uname = (u['username'] ?? '').toString();
+      final role = (u['role'] ?? '').toString();
+      final uMethod = (u['authMethod'] ?? '').toString();
       if (em.isNotEmpty) _userEmail = em;
       if (nm.isNotEmpty) _userName = nm;
       if (pic.isNotEmpty) _userPhotoUrl = pic;
+      if (uname.isNotEmpty) _username = uname;
+      if (role.isNotEmpty) _userRole = role;
+      if (uMethod.isNotEmpty) _authMethod = uMethod;
     }
     if ((data['spreadsheetUrl'] ?? '').toString().isNotEmpty) {
       _spreadsheetUrl = data['spreadsheetUrl'].toString();
@@ -609,6 +757,9 @@ class CdkSyncService extends ChangeNotifier {
       }
     } catch (_) {}
     _signedIn = false;
+    _authMethod = '';
+    _username = '';
+    _userRole = '';
     _accessToken = '';
     _accessTokenMintedAt = null;
     _geminiAccessToken = '';
@@ -1568,9 +1719,11 @@ class CdkSyncService extends ChangeNotifier {
       if (found.isNotEmpty) prevCode = found.first.issueCode;
     }
     if (!_signedIn) {
-      final ok = await signInWithGoogle();
+      final ok = interactiveSignInPrompt != null
+          ? await interactiveSignInPrompt!()
+          : await signInWithGoogle();
       if (!ok || !_signedIn) {
-        throw Exception('Sign in with Google to add or edit issues.');
+        throw Exception('Sign in to add or edit issues.');
       }
     }
     if (issueId.isEmpty) return '';
@@ -1622,32 +1775,33 @@ class CdkSyncService extends ChangeNotifier {
       _isSyncing = true;
       notifyListeners();
       try {
-        final created = await _runWithDriveAuthRetry<CdkIssue>((token) async {
-          // Pull latest remote state first so issue numbers never collide across devices!
-          final folders = await _ensureDriveFolders(token);
-          _driveRootFolderId = folders.$1;
-          _driveAttFolderId = folders.$2;
-          final pulled = await _pullDbJsonFromDrive(token, _driveRootFolderId);
-          if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
-          if (pulled.$2 != null) _mergeRemoteSnapshotIntoLocal(pulled.$2!);
-
-          final uploadedAtts = <IssueAttachment>[];
-          for (final f in files) {
-            final att = await _uploadStagedFileToDrive(
-              token,
-              _driveAttFolderId,
-              f,
-            );
-            uploadedAtts.add(att);
-          }
-
+        if (_isAccessTokenStale) {
+          await _ensureFreshDriveAccessToken(
+            forceInvalidate: _accessToken.isNotEmpty,
+          );
+        }
+        // Username & Password device without an attached Google OS account or offline:
+        // create and persist ticket locally immediately (will sync to Drive automatically when connected)
+        if (_accessToken.isEmpty && apiBaseUrl.isEmpty) {
           final nowIso = DateTime.now().toUtc().toIso8601String();
           final maxNum =
               _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber));
           final num = max(_nextIssueNumber, maxNum + 1);
           _nextIssueNumber = num + 1;
-
-          return CdkIssue(
+          final localAtts = files
+              .map(
+                (f) => IssueAttachment(
+                  id: 'att_${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(9999)}',
+                  name: f.name,
+                  mimeType: f.mimeType,
+                  size: f.size,
+                  driveFileId: '',
+                  webViewLink: _spreadsheetUrl,
+                  uploadedAt: nowIso,
+                ),
+              )
+              .toList();
+          final created = CdkIssue(
             id: 'iss_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(99999)}',
             issueCode: 'CDK-$num',
             issueNumber: num,
@@ -1656,21 +1810,72 @@ class CdkSyncService extends ChangeNotifier {
             evidenceLink: evidenceLink.trim(),
             status: 'Open',
             urgency: cleanUrgency,
-            attachments: uploadedAtts,
+            attachments: localAtts,
             notes: const <IssueNote>[],
-            createdByEmail: _userEmail,
-            createdByName: _userName.isNotEmpty ? _userName : _userEmail,
+            createdByEmail: _userEmail.isNotEmpty ? _userEmail : _username,
+            createdByName: _userName.isNotEmpty ? _userName : _username,
             createdAt: nowIso,
             updatedAt: nowIso,
             statusUpdatedAt: nowIso,
             urgencyUpdatedAt: cleanUrgency != null ? nowIso : '',
           );
-        });
+          _issues = <CdkIssue>[created, ..._issues];
+          await _saveAndroidLocalStore();
+          return created;
+        }
 
-        _issues = <CdkIssue>[created, ..._issues];
-        await _saveAndroidLocalStore();
-        await syncOnAppOpen(pushAfterMerge: true);
-        return created;
+        if (_accessToken.isNotEmpty) {
+          final created = await _runWithDriveAuthRetry<CdkIssue>((token) async {
+            // Pull latest remote state first so issue numbers never collide across devices!
+            final folders = await _ensureDriveFolders(token);
+            _driveRootFolderId = folders.$1;
+            _driveAttFolderId = folders.$2;
+            final pulled =
+                await _pullDbJsonFromDrive(token, _driveRootFolderId);
+            if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
+            if (pulled.$2 != null) _mergeRemoteSnapshotIntoLocal(pulled.$2!);
+
+            final uploadedAtts = <IssueAttachment>[];
+            for (final f in files) {
+              final att = await _uploadStagedFileToDrive(
+                token,
+                _driveAttFolderId,
+                f,
+              );
+              uploadedAtts.add(att);
+            }
+
+            final nowIso = DateTime.now().toUtc().toIso8601String();
+            final maxNum =
+                _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber));
+            final num = max(_nextIssueNumber, maxNum + 1);
+            _nextIssueNumber = num + 1;
+
+            return CdkIssue(
+              id: 'iss_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(99999)}',
+              issueCode: 'CDK-$num',
+              issueNumber: num,
+              platform: platform,
+              description: description.trim(),
+              evidenceLink: evidenceLink.trim(),
+              status: 'Open',
+              urgency: cleanUrgency,
+              attachments: uploadedAtts,
+              notes: const <IssueNote>[],
+              createdByEmail: _userEmail.isNotEmpty ? _userEmail : _username,
+              createdByName: _userName.isNotEmpty ? _userName : _userEmail,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              statusUpdatedAt: nowIso,
+              urgencyUpdatedAt: cleanUrgency != null ? nowIso : '',
+            );
+          });
+
+          _issues = <CdkIssue>[created, ..._issues];
+          await _saveAndroidLocalStore();
+          await syncOnAppOpen(pushAfterMerge: true);
+          return created;
+        }
       } finally {
         _isSyncing = false;
         notifyListeners();
@@ -1959,7 +2164,9 @@ class CdkSyncService extends ChangeNotifier {
   /// using the exact Gmail account the user used to log in.
   Future<bool> requestGeminiPermission({String? invalidateToken}) async {
     if (!_signedIn) {
-      final ok = await signInWithGoogle();
+      final ok = interactiveSignInPrompt != null
+          ? await interactiveSignInPrompt!()
+          : await signInWithGoogle();
       if (!ok || !_signedIn) return false;
     }
     _geminiPromptShownThisSession = true;
@@ -2018,6 +2225,55 @@ class CdkSyncService extends ChangeNotifier {
     }
   }
 
+  List<ParsedTicketDraft> _deterministicSplitIssuesLocal(
+    String rawText,
+    String defaultPlatform,
+  ) {
+    final normalized = rawText.replaceAllMapped(
+      RegExp(
+        r'\s+(?=(?:(?:issue|ticket|item|bug)\s*#?\s*\d+\s*[:.)\-–—]|#\d+\s*[:.)\-–—]|\(\d+\)\s+|\[\d+\]\s+|\d+\s*[.):]\s+))',
+        caseSensitive: false,
+      ),
+      (_) => '\n',
+    );
+    var segments = normalized
+        .split(RegExp(r'\r?\n+'))
+        .map(scrubSequentialNumberPrefix)
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (segments.length == 1) {
+      final proseParts = segments.first
+          .split(
+            RegExp(
+              r'(?:;\s+|\.\s+(?=(?:also|additionally|secondly|thirdly|another issue|meanwhile|on the mobile app|on the website)\b))',
+              caseSensitive: false,
+            ),
+          )
+          .map(scrubSequentialNumberPrefix)
+          .where((s) => s.isNotEmpty)
+          .toList();
+      if (proseParts.length > 1) segments = proseParts;
+    }
+    return segments.map((desc) {
+      final lower = desc.toLowerCase();
+      final plat = RegExp(
+        r'\b(mobile app|ios|android|iphone|ipad|phone app|push login)\b',
+      ).hasMatch(lower)
+          ? 'Mobile App'
+          : (RegExp(r'\b(website|browser|chrome|safari|edge|desktop|web portal)\b')
+                  .hasMatch(lower)
+              ? 'Website'
+              : defaultPlatform);
+      final urlMatch =
+          RegExp(r'https?:\/\/[^\s)]+', caseSensitive: false).firstMatch(desc);
+      return ParsedTicketDraft(
+        description: desc,
+        platform: plat == 'Mobile App' ? 'Mobile App' : 'Website',
+        evidenceLink: urlMatch?.group(0) ?? '',
+      );
+    }).toList();
+  }
+
   /// Parses free-form multi-issue paragraphs or sequentially numbered lists into
   /// separate tickets using Google Gemini with the logged-in Gmail user's OAuth token,
   /// scrubbing all leading sequential issue numbers from every parsed ticket.
@@ -2030,11 +2286,14 @@ class CdkSyncService extends ChangeNotifier {
       throw Exception('Please describe one or more issues to parse.');
     }
 
-    // Ensure a fresh Gemini OAuth token is obtained/refreshed from the logged-in Gmail account
+    // Ensure a fresh Gemini OAuth token is obtained/refreshed if signed in via Google SSO or granted
     if (_isGeminiTokenStale) {
-      final granted = await _ensureFreshGeminiAccessToken();
+      bool granted = false;
+      if (_authMethod != 'password' || _geminiPermissionGranted) {
+        granted = await _ensureFreshGeminiAccessToken();
+      }
       if (!granted || _geminiAccessToken.isEmpty) {
-        if (kIsWeb && apiBaseUrl.isNotEmpty) {
+        if (apiBaseUrl.isNotEmpty) {
           final res = await http
               .post(
                 Uri.parse('$apiBaseUrl/api/issues/parse-multi'),
@@ -2062,6 +2321,9 @@ class CdkSyncService extends ChangeNotifier {
               evidenceLink: (item['evidenceLink'] ?? '').toString().trim(),
             );
           }).where((d) => d.description.isNotEmpty).toList();
+        }
+        if (_authMethod == 'password') {
+          return _deterministicSplitIssuesLocal(cleanedInput, defaultPlatform);
         }
         throw Exception(
           'Google Gemini permission is required to parse multiple issues with your signed-in Gmail account.',
@@ -2428,6 +2690,14 @@ Rules:
     await _ensureSignedInForMutation();
 
     if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
+      if (_isAccessTokenStale) {
+        await _ensureFreshDriveAccessToken(
+          forceInvalidate: _accessToken.isNotEmpty,
+        );
+      }
+    }
+
+    if (!kIsWeb && _accessToken.isNotEmpty) {
       _isSyncing = true;
       notifyListeners();
       try {
