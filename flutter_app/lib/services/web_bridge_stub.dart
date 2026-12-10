@@ -7,6 +7,11 @@ String browserOriginBridge() => '';
 
 Future<Map<String, dynamic>> requestWebGeminiTokenBridge(
   String clientId,
-  String emailHint,
-) async =>
+  String emailHint, {
+  bool forceConsent = false,
+}) async =>
     const <String, dynamic>{'granted': false};
+
+Map<String, dynamic>? readWebAuthSessionBridge() => null;
+
+void writeWebAuthSessionBridge(Map<String, dynamic>? session) {}

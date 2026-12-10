@@ -67,7 +67,7 @@ class _HomeShell extends StatefulWidget {
   State<_HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<_HomeShell> {
+class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
   int _selectedIndex = 1; // Opens directly to Search & View Issues so past tickets appear immediately
   String? _jumpToIssueId;
   bool _permissionDialogOpen = false;
@@ -75,6 +75,7 @@ class _HomeShellState extends State<_HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     CdkSyncService.instance.addListener(_maybePromptGeminiPermission);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybePromptGeminiPermission();
@@ -83,8 +84,16 @@ class _HomeShellState extends State<_HomeShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     CdkSyncService.instance.removeListener(_maybePromptGeminiPermission);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      CdkSyncService.instance.onAppResumed();
+    }
   }
 
   void _maybePromptGeminiPermission() {

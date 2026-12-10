@@ -11,7 +11,14 @@ external void _cdkRegisterVisibilityResume(JSFunction cb);
 external JSPromise<JSString> _cdkRequestWebGeminiToken(
   JSString clientId,
   JSString emailHint,
+  JSBoolean forceConsent,
 );
+
+@JS('cdkReadWebAuthSession')
+external JSString _cdkReadWebAuthSession();
+
+@JS('cdkWriteWebAuthSession')
+external void _cdkWriteWebAuthSession(JSString jsonStr);
 
 @JS('window.location.origin')
 external JSString _windowOrigin;
@@ -48,12 +55,14 @@ String browserOriginBridge() {
 
 Future<Map<String, dynamic>> requestWebGeminiTokenBridge(
   String clientId,
-  String emailHint,
-) async {
+  String emailHint, {
+  bool forceConsent = false,
+}) async {
   try {
     final jsStr = await _cdkRequestWebGeminiToken(
       clientId.toJS,
       emailHint.toJS,
+      forceConsent.toJS,
     ).toDart;
     final raw = jsStr.toDart;
     if (raw.trim().isNotEmpty) {
@@ -63,4 +72,24 @@ Future<Map<String, dynamic>> requestWebGeminiTokenBridge(
     return <String, dynamic>{'granted': false, 'error': e.toString()};
   }
   return const <String, dynamic>{'granted': false};
+}
+
+Map<String, dynamic>? readWebAuthSessionBridge() {
+  try {
+    final raw = _cdkReadWebAuthSession().toDart.trim();
+    if (raw.isEmpty) return null;
+    final decoded = jsonDecode(raw);
+    if (decoded is Map) {
+      return Map<String, dynamic>.from(decoded);
+    }
+  } catch (_) {}
+  return null;
+}
+
+void writeWebAuthSessionBridge(Map<String, dynamic>? session) {
+  try {
+    _cdkWriteWebAuthSession(
+      (session == null ? '' : jsonEncode(session)).toJS,
+    );
+  } catch (_) {}
 }

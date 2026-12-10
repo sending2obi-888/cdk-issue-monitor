@@ -5,6 +5,7 @@ import 'package:cdk_issue_monitor/models/cdk_gemini_insights.dart';
 import 'package:cdk_issue_monitor/models/cdk_issue.dart';
 import 'package:cdk_issue_monitor/screens/gemini_insights_screen.dart';
 import 'package:cdk_issue_monitor/screens/report_issue_screen.dart';
+import 'package:cdk_issue_monitor/services/cdk_sync_service.dart';
 
 void main() {
   test('scrubSequentialNumberPrefix removes leading issue numbers while preserving technical numbers', () {
@@ -180,5 +181,45 @@ void main() {
     final clearedUrgency = rankedUrgent.copyWith(urgency: null);
     expect(clearedUrgency.urgency, isNull);
     expect(CdkIssue.formatUrgencyForSheet(clearedUrgency.urgency), '');
+  });
+
+  test('Persistent login stays signed in across restarts and expired tokens until manual signOut', () async {
+    final svc = CdkSyncService.instance;
+    addTearDown(() async {
+      await svc.signOut();
+    });
+
+    // 1. Backwards-compatible upgrade from older local cache without 'signedIn' key
+    svc.applyLocalStoreMapForTest(<String, dynamic>{
+      'userEmail': 'sending2obi@gmail.com',
+      'userName': 'Obi',
+      'geminiPermissionGranted': true,
+    });
+    expect(svc.signedIn, isTrue);
+    expect(svc.userEmail, 'sending2obi@gmail.com');
+    expect(svc.geminiPermissionGranted, isTrue);
+    // Even without an active in-memory Gemini token yet, startup prompt should NOT re-nag
+    expect(svc.shouldShowStartupGeminiPermissionPrompt, isFalse);
+
+    // 2. Round-trip persisted local store map preserves signedIn: true even when short-lived OAuth tokens are absent
+    final savedSnapshot = svc.buildLocalStoreMapForTest();
+    expect(savedSnapshot['signedIn'], isTrue);
+    expect(savedSnapshot['geminiPermissionGranted'], isTrue);
+
+    await svc.signOut();
+    expect(svc.signedIn, isFalse);
+    expect(svc.userEmail, isEmpty);
+
+    // Restoring saved signed-in snapshot keeps user logged in indefinitely
+    svc.applyLocalStoreMapForTest(savedSnapshot);
+    expect(svc.signedIn, isTrue);
+    expect(svc.userEmail, 'sending2obi@gmail.com');
+
+    // 3. Explicit manual signOut writes signedIn: false so user stays signed out after manual logout
+    await svc.signOut();
+    final signedOutSnapshot = svc.buildLocalStoreMapForTest();
+    expect(signedOutSnapshot['signedIn'], isFalse);
+    svc.applyLocalStoreMapForTest(signedOutSnapshot);
+    expect(svc.signedIn, isFalse);
   });
 }

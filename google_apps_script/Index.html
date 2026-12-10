@@ -2774,6 +2774,14 @@ function extractGeminiJsonObject(data) {
   return JSON.parse(cleaned || '{}');
 }
 
+class GisAuthExpiredError extends Error {
+  constructor(message = 'Google OAuth access token expired') {
+    super(message);
+    this.name = 'GisAuthExpiredError';
+    this.isAuthExpired = true;
+  }
+}
+
 async function invokeGeminiJsonBrowser({
   systemPrompt,
   userPrompt,
@@ -2804,6 +2812,9 @@ async function invokeGeminiJsonBrowser({
         body: mkBody(true),
       }
     );
+    if (res.status === 401) {
+      throw new GisAuthExpiredError('Gemini OAuth access token expired');
+    }
     if (res.status === 400) {
       const retry = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -2816,6 +2827,9 @@ async function invokeGeminiJsonBrowser({
           body: mkBody(false),
         }
       );
+      if (retry.status === 401) {
+        throw new GisAuthExpiredError('Gemini OAuth access token expired');
+      }
       if (retry.ok) res = retry;
     }
     if (res.status === 404 || res.status === 400) {
@@ -2890,94 +2904,295 @@ Split the user's input into separate, distinct issue tickets and return JSON {"t
     : deterministicSplitIssues(rawText, defaultPlatform);
 }
 
+/**
+ * Reads the persisted Google login session from localStorage.
+ * IMPORTANT: Never logs the user out when the short-lived 1-hour OAuth accessToken
+ * expires — the user stays permanently signed in until they manually click Sign out
+ * or browser/site data is deleted from the device.
+ */
 function readGisSession() {
   try {
     const raw = localStorage.getItem(GIS_SESSION_KEY);
     if (!raw) return null;
     const s = JSON.parse(raw);
-    if (s?.accessToken && Number(s.expiresAtMs || 0) > Date.now() + 30000) {
+    if (s && s.signedIn === true && s.user) {
       return s;
+    }
+    // Backwards-compatible upgrade for sessions saved before permanent-login persistence
+    if (s && s.user && s.user.email) {
+      return { ...s, signedIn: true };
     }
   } catch {}
   return null;
 }
 
+function isGisAccessTokenFresh(session, bufferMs = 60000) {
+  return Boolean(
+    session?.accessToken &&
+      Number(session.expiresAtMs || 0) > Date.now() + bufferMs
+  );
+}
+
+function isGisGeminiTokenFresh(session, bufferMs = 60000) {
+  return Boolean(
+    session?.geminiAccessToken &&
+      Number(session.geminiExpiresAtMs || 0) > Date.now() + bufferMs
+  );
+}
+
 function saveGisSession(s) {
   try {
     if (!s) {
-      localStorage.removeItem(GIS_SESSION_KEY);
-    } else {
-      localStorage.setItem(GIS_SESSION_KEY, JSON.stringify(s));
-      if (s.user?.email && s.user.email.includes('@')) {
-        localStorage.setItem(GIS_LAST_EMAIL_KEY, s.user.email);
-      }
+      return;
+    }
+    const normalized = {
+      ...s,
+      signedIn: true,
+    };
+    localStorage.setItem(GIS_SESSION_KEY, JSON.stringify(normalized));
+    if (normalized.user?.email && normalized.user.email.includes('@')) {
+      localStorage.setItem(GIS_LAST_EMAIL_KEY, normalized.user.email);
     }
   } catch {}
 }
 
-function launchBrowserGisSignIn(clientId) {
+/**
+ * The ONLY function that clears the persisted Google login session in localStorage
+ * (called exclusively when the user manually clicks "Sign out").
+ */
+function clearGisSessionOnManualSignOut() {
+  try {
+    localStorage.removeItem(GIS_SESSION_KEY);
+  } catch {}
+}
+
+function invalidateExpiredGisTokensOnly(session, { invalidateGemini = false } = {}) {
+  if (!session) return null;
+  const updated = {
+    ...session,
+    signedIn: true,
+    accessToken: '',
+    expiresAtMs: 0,
+    ...(invalidateGemini ? { geminiAccessToken: '', geminiExpiresAtMs: 0 } : {}),
+  };
+  saveGisSession(updated);
+  return updated;
+}
+
+let gisTokenRefreshInFlight = null;
+
+function requestGisOAuthToken(clientId, { emailHint = '', includeGemini = false, forceConsent = false } = {}) {
   return new Promise((resolve, reject) => {
     if (!window.google?.accounts?.oauth2) {
-      reject(new Error('Google Sign-In library is still loading — please try again in a second.'));
+      reject(
+        new Error(
+          'Google Sign-In library is still loading — please try again in a second.'
+        )
+      );
       return;
     }
-    let emailHint = '';
-    try {
-      emailHint = localStorage.getItem(GIS_LAST_EMAIL_KEY) || '';
-    } catch {}
+    const scope = includeGemini ? `${DRIVE_SCOPE} ${GEMINI_SCOPE}` : DRIVE_SCOPE;
     const tokenClient = window.google.accounts.oauth2.initTokenClient({
       client_id: clientId,
-      scope: DRIVE_SCOPE,
+      scope,
       hint: emailHint || undefined,
-      callback: async (resp) => {
+      error_callback: (err) => {
+        reject(
+          new Error(
+            err?.message ||
+              (err?.type === 'popup_closed'
+                ? 'Google token refresh window was closed.'
+                : 'Could not refresh Google access token — please try again.')
+          )
+        );
+      },
+      callback: (resp) => {
         if (resp.error || !resp.access_token) {
-          reject(new Error(resp.error_description || resp.error || 'Google Sign-In canceled.'));
+          reject(
+            new Error(
+              resp.error_description || resp.error || 'Google Sign-In canceled.'
+            )
+          );
           return;
         }
-        const expiresAtMs = Date.now() + Number(resp.expires_in || 3500) * 1000;
-        let user = { email: 'Google User', displayName: 'Google User', photoUrl: '' };
-        try {
-          const uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-            headers: { Authorization: `Bearer ${resp.access_token}` },
-          });
-          if (uRes.ok) {
-            const u = await uRes.json();
-            user = {
-              email: u.email || 'Google User',
-              displayName: u.name || u.email || 'Google User',
-              photoUrl: u.picture || '',
-            };
-          }
-        } catch {}
-        const session = { signedIn: true, accessToken: resp.access_token, expiresAtMs, user };
-        saveGisSession(session);
-        resolve(session);
+        resolve({
+          accessToken: resp.access_token,
+          expiresAtMs: Date.now() + Number(resp.expires_in || 3500) * 1000,
+          includedGemini: includeGemini,
+        });
       },
     });
-    tokenClient.requestAccessToken({ prompt: '', hint: emailHint || undefined });
+    tokenClient.requestAccessToken({
+      prompt: forceConsent ? 'consent' : '',
+      hint: emailHint || undefined,
+    });
   });
 }
 
-function requestBrowserGeminiToken(clientId, emailHint = '') {
-  return new Promise((resolve, reject) => {
-    if (!clientId || !window.google?.accounts?.oauth2) {
-      resolve('');
-      return;
-    }
-    const tokenClient = window.google.accounts.oauth2.initTokenClient({
-      client_id: clientId,
-      scope: `${DRIVE_SCOPE} ${GEMINI_SCOPE}`,
-      hint: emailHint || undefined,
-      callback: (resp) => {
-        if (resp.error || !resp.access_token) {
-          reject(new Error(resp.error_description || resp.error || 'Gemini permission request canceled.'));
-          return;
-        }
-        resolve(resp.access_token);
-      },
+async function fetchUserProfileForToken(accessToken, fallbackUser = null) {
+  let user = fallbackUser || {
+    email: 'Google User',
+    displayName: 'Google User',
+    photoUrl: '',
+  };
+  try {
+    const uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
     });
-    tokenClient.requestAccessToken({ prompt: 'consent', hint: emailHint || undefined });
+    if (uRes.ok) {
+      const u = await uRes.json();
+      user = {
+        email: u.email || user.email || 'Google User',
+        displayName: u.name || u.email || user.displayName || 'Google User',
+        photoUrl: u.picture || user.photoUrl || '',
+      };
+    }
+  } catch {}
+  return user;
+}
+
+async function launchBrowserGisSignIn(clientId) {
+  let emailHint = '';
+  let geminiAlreadyGranted = state.geminiGranted;
+  try {
+    emailHint = localStorage.getItem(GIS_LAST_EMAIL_KEY) || '';
+    if (localStorage.getItem(GEMINI_GRANTED_KEY) === '1') {
+      geminiAlreadyGranted = true;
+    }
+  } catch {}
+  const minted = await requestGisOAuthToken(clientId, {
+    emailHint,
+    includeGemini: geminiAlreadyGranted,
+    forceConsent: false,
   });
+  const user = await fetchUserProfileForToken(minted.accessToken);
+  const session = {
+    signedIn: true,
+    accessToken: minted.accessToken,
+    expiresAtMs: minted.expiresAtMs,
+    geminiGranted: geminiAlreadyGranted,
+    geminiAccessToken: minted.includedGemini ? minted.accessToken : '',
+    geminiExpiresAtMs: minted.includedGemini ? minted.expiresAtMs : 0,
+    user,
+  };
+  if (minted.includedGemini) {
+    state.geminiAccessToken = minted.accessToken;
+    state.geminiGranted = true;
+  }
+  saveGisSession(session);
+  return session;
+}
+
+async function refreshGisAccessToken(
+  existingSession,
+  { includeGemini = false, forceRefresh = false } = {}
+) {
+  const current = readGisSession() || existingSession;
+  const wantGemini = Boolean(
+    includeGemini || current?.geminiGranted || state.geminiGranted
+  );
+  if (
+    !forceRefresh &&
+    isGisAccessTokenFresh(current) &&
+    (!wantGemini || isGisGeminiTokenFresh(current))
+  ) {
+    return current;
+  }
+  if (gisTokenRefreshInFlight) {
+    return gisTokenRefreshInFlight;
+  }
+  let emailHint = current?.user?.email || '';
+  if (!emailHint || !emailHint.includes('@')) {
+    try {
+      emailHint = localStorage.getItem(GIS_LAST_EMAIL_KEY) || '';
+    } catch {}
+  }
+  gisTokenRefreshInFlight = (async () => {
+    const minted = await requestGisOAuthToken(EMBEDDED_GOOGLE_WEB_CLIENT_ID, {
+      emailHint,
+      includeGemini: wantGemini,
+      forceConsent: false,
+    });
+    const user =
+      current?.user?.email && current.user.email.includes('@')
+        ? current.user
+        : await fetchUserProfileForToken(minted.accessToken, current?.user);
+    const refreshed = {
+      ...current,
+      signedIn: true,
+      user,
+      accessToken: minted.accessToken,
+      expiresAtMs: minted.expiresAtMs,
+      geminiGranted: wantGemini || Boolean(current?.geminiGranted),
+      geminiAccessToken: minted.includedGemini
+        ? minted.accessToken
+        : current?.geminiAccessToken || '',
+      geminiExpiresAtMs: minted.includedGemini
+        ? minted.expiresAtMs
+        : current?.geminiExpiresAtMs || 0,
+    };
+    if (refreshed.geminiAccessToken) {
+      state.geminiAccessToken = refreshed.geminiAccessToken;
+    }
+    saveGisSession(refreshed);
+    return refreshed;
+  })();
+  try {
+    return await gisTokenRefreshInFlight;
+  } finally {
+    gisTokenRefreshInFlight = null;
+  }
+}
+
+async function runWithGisAuthRetry(
+  initialSession,
+  { includeGemini = false } = {},
+  operation
+) {
+  let session = await refreshGisAccessToken(initialSession, {
+    includeGemini,
+    forceRefresh: false,
+  });
+  try {
+    return await operation(session);
+  } catch (err) {
+    if (err?.isAuthExpired) {
+      session = invalidateExpiredGisTokensOnly(session, {
+        invalidateGemini: includeGemini,
+      });
+      session = await refreshGisAccessToken(session, {
+        includeGemini,
+        forceRefresh: true,
+      });
+      return await operation(session);
+    }
+    throw err;
+  }
+}
+
+async function requestBrowserGeminiToken(clientId, emailHint = '') {
+  if (!clientId || !window.google?.accounts?.oauth2) {
+    return '';
+  }
+  const existing = readGisSession();
+  const alreadyGranted = Boolean(existing?.geminiGranted || state.geminiGranted);
+  const minted = await requestGisOAuthToken(clientId, {
+    emailHint,
+    includeGemini: true,
+    forceConsent: !alreadyGranted,
+  });
+  if (existing) {
+    saveGisSession({
+      ...existing,
+      signedIn: true,
+      accessToken: minted.accessToken,
+      expiresAtMs: minted.expiresAtMs,
+      geminiGranted: true,
+      geminiAccessToken: minted.accessToken,
+      geminiExpiresAtMs: minted.expiresAtMs,
+    });
+  }
+  return minted.accessToken;
 }
 
 async function driveFindFilesBrowser(token, { name, mimeType = '', parentId = '' }) {
@@ -2990,8 +3205,7 @@ async function driveFindFilesBrowser(token, { name, mimeType = '', parentId = ''
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (r.status === 401) {
-    saveGisSession(null);
-    throw new Error('Google session expired — please click Sign in with Google to reconnect.');
+    throw new GisAuthExpiredError();
   }
   if (!r.ok) throw new Error(`Google Drive HTTP ${r.status}`);
   const d = await r.json();
@@ -3019,6 +3233,8 @@ async function driveEnsureFolderBrowser(token, name, parentId = '') {
       ...(parentId ? { parents: [parentId] } : {}),
     }),
   });
+  if (r.status === 401) throw new GisAuthExpiredError();
+  if (!r.ok) throw new Error(`Google Drive folder create HTTP ${r.status}`);
   const created = await r.json();
   return created.id;
 }
@@ -3276,6 +3492,49 @@ function mergeIssueListsConflictFree(localIssues = [], remoteIssues = [], delete
   );
 }
 
+async function uploadStagedFileBrowser(token, attFolderId, f, uploadedAtIso) {
+  const binStr = atob(f.base64);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+  const b = `att_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const meta = JSON.stringify({
+    name: f.name,
+    mimeType: f.mimeType || 'application/octet-stream',
+    parents: [attFolderId],
+  });
+  const pre = new TextEncoder().encode(
+    `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: ${f.mimeType || 'application/octet-stream'}\r\n\r\n`
+  );
+  const post = new TextEncoder().encode(`\r\n--${b}--`);
+  const combined = new Uint8Array(pre.length + bytes.length + post.length);
+  combined.set(pre, 0);
+  combined.set(bytes, pre.length);
+  combined.set(post, pre.length + bytes.length);
+  const upRes = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': `multipart/related; boundary=${b}`,
+      },
+      body: combined,
+    }
+  );
+  if (upRes.status === 401) throw new GisAuthExpiredError();
+  if (!upRes.ok) throw new Error(`Attachment upload HTTP ${upRes.status}`);
+  const up = await upRes.json();
+  return {
+    id: crypto.randomUUID(),
+    name: f.name,
+    mimeType: f.mimeType || 'application/octet-stream',
+    size: bytes.length,
+    driveFileId: up.id || '',
+    webViewLink: up.webViewLink || `https://drive.google.com/file/d/${up.id}/view`,
+    uploadedAt: uploadedAtIso,
+  };
+}
+
 async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
   const token = session.accessToken;
   // Discover all cdk_issue_monitor_db.json files first so Web always locks onto Android's active folder
@@ -3299,6 +3558,7 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(dbMeta.id)}?alt=media`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
+    if (dl.status === 401) throw new GisAuthExpiredError();
     if (dl.ok) {
       const remote = await dl.json().catch(() => null);
       if (remote && typeof remote === 'object') {
@@ -3405,7 +3665,9 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
         }
       );
     }
-  } catch {}
+  } catch (sheetErr) {
+    if (sheetErr?.isAuthExpired) throw sheetErr;
+  }
 
   // Push merged DB JSON back to Google Drive IN-PLACE so Android's drive.file ownership is preserved
   const snapshotStr = JSON.stringify(
@@ -3427,7 +3689,7 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
   );
 
   if (primaryDbMeta?.id) {
-    await fetch(
+    const patchRes = await fetch(
       `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(primaryDbMeta.id)}?uploadType=media`,
       {
         method: 'PATCH',
@@ -3438,6 +3700,7 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
         body: snapshotStr,
       }
     );
+    if (patchRes.status === 401) throw new GisAuthExpiredError();
   } else {
     const b = `cdk_${Date.now()}`;
     const meta = JSON.stringify({
@@ -3449,7 +3712,7 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
       `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n` +
       `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${snapshotStr}\r\n` +
       `--${b}--`;
-    await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+    const postRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -3457,6 +3720,7 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
       },
       body,
     });
+    if (postRes.status === 401) throw new GisAuthExpiredError();
   }
 
   writeStandaloneStore(store);
@@ -3734,6 +3998,20 @@ Analyze the reported CDK CRM issues and return valid JSON with keys:
   };
 }
 
+async function fetchPublicReadOnlyPreservingSession(session) {
+  const pub = await fetchPublicReadOnlyTrackerBrowser();
+  const store = readStandaloneStore();
+  store.signedIn = true;
+  store.user = session.user;
+  writeStandaloneStore(store);
+  return {
+    ...pub,
+    ok: true,
+    signedIn: true,
+    user: session.user,
+  };
+}
+
 async function handleGisDirectApi(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const body = options.body ? JSON.parse(options.body) : {};
@@ -3741,6 +4019,9 @@ async function handleGisDirectApi(url, options = {}) {
 
   if (url === '/api/auth/status') {
     if (!session) return fetchPublicReadOnlyTrackerBrowser();
+    if (!isGisAccessTokenFresh(session)) {
+      return fetchPublicReadOnlyPreservingSession(session);
+    }
     const cached = readStandaloneStore();
     return { ok: true, ...cached, signedIn: true, user: session.user };
   }
@@ -3749,7 +4030,7 @@ async function handleGisDirectApi(url, options = {}) {
     return syncBrowserDirectWithGoogleDrive(session);
   }
   if (url === '/api/auth/signout') {
-    saveGisSession(null);
+    clearGisSessionOnManualSignOut();
     const store = readStandaloneStore();
     store.signedIn = false;
     writeStandaloneStore(store);
@@ -3763,11 +4044,35 @@ async function handleGisDirectApi(url, options = {}) {
   }
   if (url === '/api/sync') {
     if (!session) return fetchPublicReadOnlyTrackerBrowser();
-    return syncBrowserDirectWithGoogleDrive(session);
+    const isInteractive = Boolean(body.interactive);
+    if (isGisAccessTokenFresh(session)) {
+      try {
+        return await syncBrowserDirectWithGoogleDrive(session);
+      } catch (err) {
+        if (err?.isAuthExpired) {
+          session = invalidateExpiredGisTokensOnly(session);
+          if (isInteractive) {
+            return runWithGisAuthRetry(session, {}, (fresh) =>
+              syncBrowserDirectWithGoogleDrive(fresh)
+            );
+          }
+          return fetchPublicReadOnlyPreservingSession(session);
+        }
+        throw err;
+      }
+    }
+    if (isInteractive) {
+      return runWithGisAuthRetry(session, {}, (fresh) =>
+        syncBrowserDirectWithGoogleDrive(fresh)
+      );
+    }
+    return fetchPublicReadOnlyPreservingSession(session);
   }
+
   if (!session) {
     throw new Error('Please sign in with Google to add or edit issues.');
   }
+
   if (url === '/api/issues/insights' && method === 'POST') {
     const platformScope = String(body.platformScope || 'All Platforms');
     const includeResolved = Boolean(body.includeResolved);
@@ -3781,183 +4086,153 @@ async function handleGisDirectApi(url, options = {}) {
     if (!scoped.length) {
       throw new Error(`No matching CDK issues found for ${platformScope}.`);
     }
-    const gemToken = state.geminiAccessToken || session.accessToken || '';
-    const report = await callGeminiInsightsBrowser(scoped, platformScope, gemToken);
-    await syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
-      store.latestInsights = report;
-      return null;
-    });
-    return { ok: true, report, latestInsights: report };
-  }
-  if (url === '/api/issues' && method === 'POST') {
-    return syncBrowserDirectWithGoogleDrive(session, async ({ store, token, attFolderId }) => {
-      const now = new Date().toISOString();
-      const uploadedAtts = [];
-      for (const f of body.files || []) {
-        const binStr = atob(f.base64);
-        const bytes = new Uint8Array(binStr.length);
-        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-        const b = `att_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-        const meta = JSON.stringify({
-          name: f.name,
-          mimeType: f.mimeType || 'application/octet-stream',
-          parents: [attFolderId],
-        });
-        const pre = new TextEncoder().encode(
-          `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: ${f.mimeType || 'application/octet-stream'}\r\n\r\n`
-        );
-        const post = new TextEncoder().encode(`\r\n--${b}--`);
-        const combined = new Uint8Array(pre.length + bytes.length + post.length);
-        combined.set(pre, 0);
-        combined.set(bytes, pre.length);
-        combined.set(post, pre.length + bytes.length);
-        const up = await fetch(
-          'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': `multipart/related; boundary=${b}`,
-            },
-            body: combined,
-          }
-        ).then((r) => r.json());
-        uploadedAtts.push({
-          id: crypto.randomUUID(),
-          name: f.name,
-          mimeType: f.mimeType || 'application/octet-stream',
-          size: bytes.length,
-          driveFileId: up.id || '',
-          webViewLink: up.webViewLink || `https://drive.google.com/file/d/${up.id}/view`,
-          uploadedAt: now,
-        });
-      }
-      const maxNum = (store.issues || []).reduce(
-        (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
-        1000
-      );
-      const num = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
-      store.nextIssueNumber = num + 1;
-      const cleanUrg = normalizeUrgency(body.urgency);
-      const created = {
-        id: crypto.randomUUID(),
-        issueCode: `CDK-${num}`,
-        issueNumber: num,
-        platform: body.platform === 'Mobile App' ? 'Mobile App' : 'Website',
-        description: String(body.description || '').trim(),
-        evidenceLink: String(body.evidenceLink || '').trim(),
-        status: 'Open',
-        urgency: cleanUrg,
-        attachments: uploadedAtts,
-        notes: [],
-        createdByEmail: session.user?.email || '',
-        createdByName: session.user?.displayName || '',
-        createdAt: now,
-        updatedAt: now,
-        statusUpdatedAt: now,
-        urgencyUpdatedAt: cleanUrg !== null ? now : '',
-      };
-      store.issues.unshift(created);
-      return created;
-    });
-  }
-
-  if (url === '/api/issues/parse-multi' && method === 'POST') {
-    const gemToken = state.geminiAccessToken || session.accessToken || '';
-    const tickets = await callGeminiWithBearer(
-      body.rawText,
-      body.defaultPlatform,
-      gemToken
-    );
-    return { ok: true, tickets };
-  }
-
-  if (url === '/api/issues/batch' && method === 'POST') {
-    let createdIssues = [];
-    const res = await syncBrowserDirectWithGoogleDrive(
+    return runWithGisAuthRetry(
       session,
-      async ({ store, token, attFolderId }) => {
-        const nowMs = Date.now();
-        const uploadedAtts = [];
-        for (const f of body.files || []) {
-          const binStr = atob(f.base64);
-          const bytes = new Uint8Array(binStr.length);
-          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-          const b = `att_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-          const meta = JSON.stringify({
-            name: f.name,
-            mimeType: f.mimeType || 'application/octet-stream',
-            parents: [attFolderId],
-          });
-          const pre = new TextEncoder().encode(
-            `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: ${f.mimeType || 'application/octet-stream'}\r\n\r\n`
-          );
-          const post = new TextEncoder().encode(`\r\n--${b}--`);
-          const combined = new Uint8Array(pre.length + bytes.length + post.length);
-          combined.set(pre, 0);
-          combined.set(bytes, pre.length);
-          combined.set(post, pre.length + bytes.length);
-          const up = await fetch(
-            'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': `multipart/related; boundary=${b}`,
-              },
-              body: combined,
-            }
-          ).then((r) => r.json());
-          uploadedAtts.push({
-            id: crypto.randomUUID(),
-            name: f.name,
-            mimeType: f.mimeType || 'application/octet-stream',
-            size: bytes.length,
-            driveFileId: up.id || '',
-            webViewLink: up.webViewLink || `https://drive.google.com/file/d/${up.id}/view`,
-            uploadedAt: new Date(nowMs).toISOString(),
-          });
-        }
-
-        const maxNum = (store.issues || []).reduce(
-          (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
-          1000
+      { includeGemini: true },
+      async (freshSession) => {
+        const gemToken =
+          freshSession.geminiAccessToken ||
+          state.geminiAccessToken ||
+          freshSession.accessToken ||
+          '';
+        const report = await callGeminiInsightsBrowser(
+          scoped,
+          platformScope,
+          gemToken
         );
-        let nextNum = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
-        createdIssues = [];
-        (body.tickets || []).forEach((t, idx) => {
-          const cleanDesc = scrubSequentialNumberPrefix(t.description);
-          if (!cleanDesc) return;
-          const stamp = new Date(nowMs + idx).toISOString();
-          const num = nextNum++;
-          const cleanUrg = normalizeUrgency(
-            t.urgency !== undefined ? t.urgency : body.urgency
+        await syncBrowserDirectWithGoogleDrive(freshSession, async ({ store }) => {
+          store.latestInsights = report;
+          return null;
+        });
+        return { ok: true, report, latestInsights: report };
+      }
+    );
+  }
+
+  if (url === '/api/issues' && method === 'POST') {
+    return runWithGisAuthRetry(session, {}, (freshSession) =>
+      syncBrowserDirectWithGoogleDrive(
+        freshSession,
+        async ({ store, token, attFolderId }) => {
+          const now = new Date().toISOString();
+          const uploadedAtts = [];
+          for (const f of body.files || []) {
+            uploadedAtts.push(
+              await uploadStagedFileBrowser(token, attFolderId, f, now)
+            );
+          }
+          const maxNum = (store.issues || []).reduce(
+            (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
+            1000
           );
-          createdIssues.push({
+          const num = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
+          store.nextIssueNumber = num + 1;
+          const cleanUrg = normalizeUrgency(body.urgency);
+          const created = {
             id: crypto.randomUUID(),
             issueCode: `CDK-${num}`,
             issueNumber: num,
-            platform: t.platform === 'Mobile App' ? 'Mobile App' : 'Website',
-            description: cleanDesc,
-            evidenceLink: String(t.evidenceLink || body.evidenceLink || '').trim(),
+            platform: body.platform === 'Mobile App' ? 'Mobile App' : 'Website',
+            description: String(body.description || '').trim(),
+            evidenceLink: String(body.evidenceLink || '').trim(),
             status: 'Open',
             urgency: cleanUrg,
             attachments: uploadedAtts,
             notes: [],
-            createdByEmail: session.user?.email || '',
-            createdByName: session.user?.displayName || '',
-            createdAt: stamp,
-            updatedAt: stamp,
-            statusUpdatedAt: stamp,
-            urgencyUpdatedAt: cleanUrg !== null ? stamp : '',
-          });
-        });
-        store.nextIssueNumber = nextNum;
-        for (const c of createdIssues) store.issues.unshift(c);
-        return createdIssues[createdIssues.length - 1] || null;
+            createdByEmail: freshSession.user?.email || '',
+            createdByName: freshSession.user?.displayName || '',
+            createdAt: now,
+            updatedAt: now,
+            statusUpdatedAt: now,
+            urgencyUpdatedAt: cleanUrg !== null ? now : '',
+          };
+          store.issues.unshift(created);
+          return created;
+        }
+      )
+    );
+  }
+
+  if (url === '/api/issues/parse-multi' && method === 'POST') {
+    return runWithGisAuthRetry(
+      session,
+      { includeGemini: true },
+      async (freshSession) => {
+        const gemToken =
+          freshSession.geminiAccessToken ||
+          state.geminiAccessToken ||
+          freshSession.accessToken ||
+          '';
+        const tickets = await callGeminiWithBearer(
+          body.rawText,
+          body.defaultPlatform,
+          gemToken
+        );
+        return { ok: true, tickets };
       }
     );
-    return { ...res, createdIssues };
+  }
+
+  if (url === '/api/issues/batch' && method === 'POST') {
+    return runWithGisAuthRetry(session, {}, async (freshSession) => {
+      let createdIssues = [];
+      const res = await syncBrowserDirectWithGoogleDrive(
+        freshSession,
+        async ({ store, token, attFolderId }) => {
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const uploadedAtts = [];
+          for (const f of body.files || []) {
+            uploadedAtts.push(
+              await uploadStagedFileBrowser(token, attFolderId, f, nowIso)
+            );
+          }
+
+          const maxNum = (store.issues || []).reduce(
+            (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
+            1000
+          );
+          let nextNum = Math.max(
+            Number(store.nextIssueNumber || 1001),
+            maxNum + 1
+          );
+          createdIssues = [];
+          (body.tickets || []).forEach((t, idx) => {
+            const cleanDesc = scrubSequentialNumberPrefix(t.description);
+            if (!cleanDesc) return;
+            const stamp = new Date(nowMs + idx).toISOString();
+            const num = nextNum++;
+            const cleanUrg = normalizeUrgency(
+              t.urgency !== undefined ? t.urgency : body.urgency
+            );
+            createdIssues.push({
+              id: crypto.randomUUID(),
+              issueCode: `CDK-${num}`,
+              issueNumber: num,
+              platform: t.platform === 'Mobile App' ? 'Mobile App' : 'Website',
+              description: cleanDesc,
+              evidenceLink: String(
+                t.evidenceLink || body.evidenceLink || ''
+              ).trim(),
+              status: 'Open',
+              urgency: cleanUrg,
+              attachments: uploadedAtts,
+              notes: [],
+              createdByEmail: freshSession.user?.email || '',
+              createdByName: freshSession.user?.displayName || '',
+              createdAt: stamp,
+              updatedAt: stamp,
+              statusUpdatedAt: stamp,
+              urgencyUpdatedAt: cleanUrg !== null ? stamp : '',
+            });
+          });
+          store.nextIssueNumber = nextNum;
+          for (const c of createdIssues) store.issues.unshift(c);
+          return createdIssues[createdIssues.length - 1] || null;
+        }
+      );
+      return { ...res, createdIssues };
+    });
   }
 
   const descriptionM = url.match(/^\/api\/issues\/([^/]+)\/description$/);
@@ -3965,138 +4240,123 @@ async function handleGisDirectApi(url, options = {}) {
     const id = decodeURIComponent(descriptionM[1]);
     const cleanDesc = String(body.description || '').trim();
     if (!cleanDesc) throw new Error('Issue description cannot be empty.');
-    return syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
-      const t = store.issues.find((i) => i.id === id);
-      if (!t) throw new Error('Issue not found.');
-      t.description = cleanDesc;
-      t.updatedAt = new Date().toISOString();
-      return t;
-    });
+    return runWithGisAuthRetry(session, {}, (freshSession) =>
+      syncBrowserDirectWithGoogleDrive(freshSession, async ({ store }) => {
+        const t = store.issues.find((i) => i.id === id);
+        if (!t) throw new Error('Issue not found.');
+        t.description = cleanDesc;
+        t.updatedAt = new Date().toISOString();
+        return t;
+      })
+    );
   }
 
   const platformM = url.match(/^\/api\/issues\/([^/]+)\/platform$/);
   if (platformM) {
     const id = decodeURIComponent(platformM[1]);
-    return syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
-      const t = store.issues.find((i) => i.id === id);
-      if (!t) throw new Error('Issue not found.');
-      t.platform = body.platform === 'Mobile App' ? 'Mobile App' : 'Website';
-      t.updatedAt = new Date().toISOString();
-      return t;
-    });
+    return runWithGisAuthRetry(session, {}, (freshSession) =>
+      syncBrowserDirectWithGoogleDrive(freshSession, async ({ store }) => {
+        const t = store.issues.find((i) => i.id === id);
+        if (!t) throw new Error('Issue not found.');
+        t.platform = body.platform === 'Mobile App' ? 'Mobile App' : 'Website';
+        t.updatedAt = new Date().toISOString();
+        return t;
+      })
+    );
   }
 
   const statusM = url.match(/^\/api\/issues\/([^/]+)\/status$/);
   if (statusM) {
     const id = decodeURIComponent(statusM[1]);
-    return syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
-      const t = store.issues.find((i) => i.id === id);
-      if (!t) throw new Error('Issue not found.');
-      t.status = body.status;
-      t.updatedAt = new Date().toISOString();
-      t.statusUpdatedAt = t.updatedAt;
-      return t;
-    });
+    return runWithGisAuthRetry(session, {}, (freshSession) =>
+      syncBrowserDirectWithGoogleDrive(freshSession, async ({ store }) => {
+        const t = store.issues.find((i) => i.id === id);
+        if (!t) throw new Error('Issue not found.');
+        t.status = body.status;
+        t.updatedAt = new Date().toISOString();
+        t.statusUpdatedAt = t.updatedAt;
+        return t;
+      })
+    );
   }
 
   const urgencyM = url.match(/^\/api\/issues\/([^/]+)\/urgency$/);
   if (urgencyM) {
     const id = decodeURIComponent(urgencyM[1]);
-    return syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
-      const t = store.issues.find((i) => i.id === id);
-      if (!t) throw new Error('Issue not found.');
-      t.urgency = normalizeUrgency(body.urgency);
-      t.updatedAt = new Date().toISOString();
-      t.urgencyUpdatedAt = t.updatedAt;
-      return t;
-    });
+    return runWithGisAuthRetry(session, {}, (freshSession) =>
+      syncBrowserDirectWithGoogleDrive(freshSession, async ({ store }) => {
+        const t = store.issues.find((i) => i.id === id);
+        if (!t) throw new Error('Issue not found.');
+        t.urgency = normalizeUrgency(body.urgency);
+        t.updatedAt = new Date().toISOString();
+        t.urgencyUpdatedAt = t.updatedAt;
+        return t;
+      })
+    );
   }
 
   const notesM = url.match(/^\/api\/issues\/([^/]+)\/notes$/);
   if (notesM) {
     const id = decodeURIComponent(notesM[1]);
-    return syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
-      const t = store.issues.find((i) => i.id === id);
-      if (!t) throw new Error('Issue not found.');
-      const now = new Date().toISOString();
-      t.notes = t.notes || [];
-      t.notes.push({
-        id: crypto.randomUUID(),
-        text: String(body.text || '').trim(),
-        authorEmail: session.user?.email || '',
-        authorName: session.user?.displayName || '',
-        createdAt: now,
-      });
-      t.updatedAt = now;
-      return t;
-    });
+    return runWithGisAuthRetry(session, {}, (freshSession) =>
+      syncBrowserDirectWithGoogleDrive(freshSession, async ({ store }) => {
+        const t = store.issues.find((i) => i.id === id);
+        if (!t) throw new Error('Issue not found.');
+        const now = new Date().toISOString();
+        t.notes = t.notes || [];
+        t.notes.push({
+          id: crypto.randomUUID(),
+          text: String(body.text || '').trim(),
+          authorEmail: freshSession.user?.email || '',
+          authorName: freshSession.user?.displayName || '',
+          createdAt: now,
+        });
+        t.updatedAt = now;
+        return t;
+      })
+    );
   }
 
   const attM = url.match(/^\/api\/issues\/([^/]+)\/attachments$/);
   if (attM && method === 'POST') {
     const id = decodeURIComponent(attM[1]);
-    return syncBrowserDirectWithGoogleDrive(session, async ({ store, token, attFolderId }) => {
-      const t = store.issues.find((i) => i.id === id);
-      if (!t) throw new Error('Issue not found.');
-      const now = new Date().toISOString();
-      const uploadedAtts = [];
-      for (const f of body.files || []) {
-        const binStr = atob(f.base64);
-        const bytes = new Uint8Array(binStr.length);
-        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-        const b = `att_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-        const meta = JSON.stringify({
-          name: f.name,
-          mimeType: f.mimeType || 'application/octet-stream',
-          parents: [attFolderId],
-        });
-        const pre = new TextEncoder().encode(
-          `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: ${f.mimeType || 'application/octet-stream'}\r\n\r\n`
-        );
-        const post = new TextEncoder().encode(`\r\n--${b}--`);
-        const combined = new Uint8Array(pre.length + bytes.length + post.length);
-        combined.set(pre, 0);
-        combined.set(bytes, pre.length);
-        combined.set(post, pre.length + bytes.length);
-        const up = await fetch(
-          'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': `multipart/related; boundary=${b}`,
-            },
-            body: combined,
+    return runWithGisAuthRetry(session, {}, (freshSession) =>
+      syncBrowserDirectWithGoogleDrive(
+        freshSession,
+        async ({ store, token, attFolderId }) => {
+          const t = store.issues.find((i) => i.id === id);
+          if (!t) throw new Error('Issue not found.');
+          const now = new Date().toISOString();
+          const uploadedAtts = [];
+          for (const f of body.files || []) {
+            uploadedAtts.push(
+              await uploadStagedFileBrowser(token, attFolderId, f, now)
+            );
           }
-        ).then((r) => r.json());
-        uploadedAtts.push({
-          id: crypto.randomUUID(),
-          name: f.name,
-          mimeType: f.mimeType || 'application/octet-stream',
-          size: bytes.length,
-          driveFileId: up.id || '',
-          webViewLink: up.webViewLink || `https://drive.google.com/file/d/${up.id}/view`,
-          uploadedAt: now,
-        });
-      }
-      t.attachments = [...(t.attachments || []), ...uploadedAtts];
-      t.updatedAt = now;
-      return t;
-    });
+          t.attachments = [...(t.attachments || []), ...uploadedAtts];
+          t.updatedAt = now;
+          return t;
+        }
+      )
+    );
   }
 
   const deleteM = url.match(/^\/api\/issues\/([^/]+)$/);
   if (deleteM && method === 'DELETE') {
     const id = decodeURIComponent(deleteM[1]);
-    return syncBrowserDirectWithGoogleDrive(session, async ({ store }) => {
-      store.deletedIssueIds = store.deletedIssueIds || {};
-      store.deletedIssueIds[id] = new Date().toISOString();
-      store.issues = (store.issues || []).filter((i) => i.id !== id);
-      return null;
-    });
+    return runWithGisAuthRetry(session, {}, (freshSession) =>
+      syncBrowserDirectWithGoogleDrive(freshSession, async ({ store }) => {
+        store.deletedIssueIds = store.deletedIssueIds || {};
+        store.deletedIssueIds[id] = new Date().toISOString();
+        store.issues = (store.issues || []).filter((i) => i.id !== id);
+        return null;
+      })
+    );
   }
 
-  return syncBrowserDirectWithGoogleDrive(session);
+  return runWithGisAuthRetry(session, {}, (freshSession) =>
+    syncBrowserDirectWithGoogleDrive(freshSession)
+  );
 }
 
 async function handleStandaloneApi(url, options = {}) {
@@ -4499,7 +4759,7 @@ function setSyncIndicator(mode, label) {
   els.syncStatusText.textContent = label;
 }
 
-async function syncOnAppOpenOrResume(force = false) {
+async function syncOnAppOpenOrResume(force = false, { interactive = false } = {}) {
   const now = Date.now();
   if (!force && now - lastAutoSyncMs < 2500) return;
   lastAutoSyncMs = now;
@@ -4520,7 +4780,10 @@ async function syncOnAppOpenOrResume(force = false) {
     }
 
     setSyncIndicator('syncing', 'Syncing with Google Drive…');
-    const syncData = await apiJson('/api/sync', { method: 'POST', body: '{}' });
+    const syncData = await apiJson('/api/sync', {
+      method: 'POST',
+      body: JSON.stringify({ interactive }),
+    });
     state.syncing = false;
     applyServerState(syncData);
     setSyncIndicator(
@@ -5510,7 +5773,7 @@ function renderIssueDetail(issue) {
     : '';
 
   const attachments = Array.isArray(issue.attachments) ? issue.attachments : [];
-  const hasGisToken = Boolean(readGisSession()?.accessToken);
+  const hasGisToken = isGisAccessTokenFresh(readGisSession());
   const attachmentsCardsHtml = attachments
     .map((att) => {
       const isGisDirect = resolvedApiBase === 'gis_direct';
@@ -5818,7 +6081,7 @@ function renderIssueDetail(issue) {
 
   if (resolvedApiBase === 'gis_direct') {
     const sess = readGisSession();
-    if (sess?.accessToken) {
+    if (isGisAccessTokenFresh(sess)) {
       els.issueDetailContent
         .querySelectorAll('img[data-drive-img-id]')
         .forEach(async (imgEl) => {
@@ -6117,7 +6380,9 @@ els.insightsReportContainer?.addEventListener('click', (e) => {
 els.headerSigninBtn.addEventListener('click', handleGoogleSignIn);
 els.gateSigninBtn.addEventListener('click', handleGoogleSignIn);
 els.signoutBtn.addEventListener('click', handleSignOut);
-els.manualSyncBtn.addEventListener('click', () => syncOnAppOpenOrResume(true));
+els.manualSyncBtn.addEventListener('click', () =>
+  syncOnAppOpenOrResume(true, { interactive: true })
+);
 
 els.platformRadioWebsite.addEventListener('change', () => {
   state.userChangedPlatformInDraft = true;
@@ -6280,8 +6545,52 @@ document.addEventListener('DOMContentLoaded', () => {
     if (localStorage.getItem(GEMINI_GRANTED_KEY) === '1') {
       state.geminiGranted = true;
     }
+    // Hydrate permanent login session immediately before network sync completes
+    const savedSession = readGisSession();
+    const cachedStore = readStandaloneStore();
+    if (savedSession?.signedIn) {
+      state.signedIn = true;
+      state.user = savedSession.user;
+      if (savedSession.geminiGranted) state.geminiGranted = true;
+      if (isGisGeminiTokenFresh(savedSession)) {
+        state.geminiAccessToken = savedSession.geminiAccessToken;
+      }
+    } else if (cachedStore?.signedIn && cachedStore?.user) {
+      state.signedIn = true;
+      state.user = cachedStore.user;
+    }
+    if (Array.isArray(cachedStore?.issues) && cachedStore.issues.length > 0) {
+      applyServerState({
+        ...cachedStore,
+        signedIn: state.signedIn,
+        user: state.signedIn ? state.user : null,
+      });
+    } else {
+      renderAll();
+    }
   } catch {}
   syncOnAppOpenOrResume(true);
+});
+
+window.addEventListener('storage', (e) => {
+  if (e.key === GIS_SESSION_KEY) {
+    const updatedSession = readGisSession();
+    if (!updatedSession) {
+      // Explicit manual Sign out occurred in another tab or browser storage cleared
+      state.signedIn = false;
+      state.user = null;
+      state.geminiAccessToken = '';
+      renderAll();
+    } else if (updatedSession.signedIn) {
+      state.signedIn = true;
+      state.user = updatedSession.user;
+      if (updatedSession.geminiGranted) state.geminiGranted = true;
+      if (isGisGeminiTokenFresh(updatedSession)) {
+        state.geminiAccessToken = updatedSession.geminiAccessToken;
+      }
+      renderAll();
+    }
+  }
 });
 
 document.addEventListener('visibilitychange', () => {

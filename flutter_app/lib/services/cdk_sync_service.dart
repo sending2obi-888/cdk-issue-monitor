@@ -73,13 +73,18 @@ class CdkSyncService extends ChangeNotifier {
   bool _isSyncing = false;
   bool _pendingFollowUpSync = false;
   Future<bool>? _activeSyncFuture;
+  Future<bool>? _tokenRefreshInFlight;
   Timer? _foregroundPollTimer;
+
+  static const Duration _proactiveTokenRefreshAge = Duration(minutes: 45);
 
   String _userEmail = '';
   String _userName = '';
   String _userPhotoUrl = '';
   String _accessToken = '';
+  DateTime? _accessTokenMintedAt;
   String _geminiAccessToken = '';
+  DateTime? _geminiTokenMintedAt;
   bool _geminiPermissionGranted = false;
   bool _geminiPromptShownThisSession = false;
   String _refreshToken = '';
@@ -106,11 +111,10 @@ class CdkSyncService extends ChangeNotifier {
   String get userPhotoUrl => _userPhotoUrl;
   String get accessToken => _accessToken;
   String get geminiAccessToken => _geminiAccessToken;
-  bool get geminiPermissionGranted =>
-      _geminiPermissionGranted && _geminiAccessToken.isNotEmpty;
+  bool get geminiPermissionGranted => _geminiPermissionGranted;
   bool get shouldShowStartupGeminiPermissionPrompt =>
       _signedIn &&
-      !geminiPermissionGranted &&
+      !_geminiPermissionGranted &&
       !_geminiPromptShownThisSession;
   String get spreadsheetUrl => _spreadsheetUrl;
   String get spreadsheetId => _spreadsheetId;
@@ -118,6 +122,18 @@ class CdkSyncService extends ChangeNotifier {
   String? get lastError => _lastError;
   List<CdkIssue> get issues => List<CdkIssue>.unmodifiable(_issues);
   CdkGeminiInsightsReport? get latestInsightsReport => _latestInsightsReport;
+
+  bool get _isAccessTokenStale =>
+      _accessToken.isEmpty ||
+      _accessTokenMintedAt == null ||
+      DateTime.now().difference(_accessTokenMintedAt!) >=
+          _proactiveTokenRefreshAge;
+
+  bool get _isGeminiTokenStale =>
+      _geminiAccessToken.isEmpty ||
+      _geminiTokenMintedAt == null ||
+      DateTime.now().difference(_geminiTokenMintedAt!) >=
+          _proactiveTokenRefreshAge;
 
   void markGeminiPromptShown() {
     _geminiPromptShownThisSession = true;
@@ -159,32 +175,105 @@ class CdkSyncService extends ChangeNotifier {
         if (_accessToken.isNotEmpty) 'Authorization': 'Bearer $_accessToken',
       };
 
+  void _restoreWebPersistentAuthSession() {
+    if (!kIsWeb) return;
+    final saved = readWebAuthSessionBridge();
+    if (saved == null) return;
+    final wasSignedIn = saved['signedIn'] == true ||
+        (saved['userEmail'] ?? '').toString().trim().isNotEmpty;
+    if (wasSignedIn) {
+      _signedIn = true;
+      _userEmail = (saved['userEmail'] ?? _userEmail).toString();
+      _userName = (saved['userName'] ?? _userEmail).toString();
+      _userPhotoUrl = (saved['userPhotoUrl'] ?? '').toString();
+      _geminiPermissionGranted = saved['geminiPermissionGranted'] == true;
+      notifyListeners();
+    }
+  }
+
+  void _persistWebAuthSession() {
+    if (!kIsWeb) return;
+    if (!_signedIn) {
+      writeWebAuthSessionBridge(null);
+      return;
+    }
+    writeWebAuthSessionBridge(<String, dynamic>{
+      'signedIn': true,
+      'userEmail': _userEmail,
+      'userName': _userName,
+      'userPhotoUrl': _userPhotoUrl,
+      'geminiPermissionGranted': _geminiPermissionGranted,
+      'updatedAt': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
+
   Future<void> initialize() async {
     if (_initialized) return;
     _initialized = true;
 
     if (kIsWeb) {
+      _restoreWebPersistentAuthSession();
       registerBrowserResumeBridge(() {
-        syncOnAppOpen(pushAfterMerge: _signedIn);
+        onAppResumed();
       });
-      await syncOnAppOpen(pushAfterMerge: false);
+      await syncOnAppOpen(pushAfterMerge: _signedIn);
       _startForegroundPolling();
       return;
     }
 
     await _loadAndroidLocalStore();
-    await _restoreOrRefreshNativeToken(invalidateToken: null);
+    await _ensureFreshDriveAccessToken(forceInvalidate: false);
     await syncOnAppOpen(pushAfterMerge: _signedIn);
     _startForegroundPolling();
   }
 
+  /// Called whenever the Android/Web app returns to the foreground after sleeping.
+  /// Keeps the user signed in indefinitely and silently refreshes stale OAuth tokens.
+  Future<void> onAppResumed() async {
+    if (!kIsWeb && _signedIn && _isAccessTokenStale) {
+      await _ensureFreshDriveAccessToken(forceInvalidate: _accessToken.isNotEmpty);
+    }
+    if (!_isSyncing && !_isBusy) {
+      await syncOnAppOpen(pushAfterMerge: _signedIn);
+    }
+  }
+
   void _startForegroundPolling() {
     _foregroundPollTimer?.cancel();
-    _foregroundPollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-      if (!_isSyncing && !_isBusy) {
-        syncOnAppOpen(pushAfterMerge: false);
+    _foregroundPollTimer = Timer.periodic(const Duration(seconds: 25), (_) async {
+      if (_isSyncing || _isBusy) return;
+      if (!kIsWeb && _signedIn && _isAccessTokenStale) {
+        await _ensureFreshDriveAccessToken(
+          forceInvalidate: _accessToken.isNotEmpty,
+        );
       }
+      await syncOnAppOpen(pushAfterMerge: false);
     });
+  }
+
+  /// Single-flight silent OAuth access token refresh for the signed-in Google account.
+  /// Never logs the user out even if the device is temporarily offline.
+  Future<bool> _ensureFreshDriveAccessToken({bool forceInvalidate = false}) async {
+    if (kIsWeb) return _signedIn;
+    if (!forceInvalidate && !_isAccessTokenStale) {
+      return true;
+    }
+    if (_tokenRefreshInFlight != null) {
+      return _tokenRefreshInFlight!;
+    }
+    final tokenToClear =
+        (forceInvalidate || _isAccessTokenStale) && _accessToken.isNotEmpty
+            ? _accessToken
+            : null;
+    final fut = _restoreOrRefreshNativeToken(invalidateToken: tokenToClear);
+    _tokenRefreshInFlight = fut;
+    try {
+      return await fut;
+    } finally {
+      if (identical(_tokenRefreshInFlight, fut)) {
+        _tokenRefreshInFlight = null;
+      }
+    }
   }
 
   Future<bool> _restoreOrRefreshNativeToken({String? invalidateToken}) async {
@@ -196,21 +285,34 @@ class CdkSyncService extends ChangeNotifier {
         'restoreGoogleSession',
         <String, dynamic>{'invalidateToken': invalidateToken},
       );
-      if (restored != null &&
-          restored['signedIn'] == true &&
-          (restored['accessToken'] ?? '').toString().isNotEmpty) {
-        _signedIn = true;
-        _userEmail = (restored['email'] ?? _userEmail).toString();
-        _userName = (restored['displayName'] ?? _userEmail).toString();
-        _accessToken = restored['accessToken'].toString();
-        final gemTok = (restored['geminiAccessToken'] ?? '').toString();
-        if (gemTok.isNotEmpty) {
-          _geminiAccessToken = gemTok;
-          _geminiPermissionGranted = true;
+      if (restored != null) {
+        if (restored['signedIn'] == true) {
+          _signedIn = true;
+          final em = (restored['email'] ?? '').toString().trim();
+          final nm = (restored['displayName'] ?? '').toString().trim();
+          if (em.isNotEmpty) _userEmail = em;
+          if (nm.isNotEmpty) _userName = nm;
+          if (restored['geminiGranted'] == true) {
+            _geminiPermissionGranted = true;
+          }
+          final freshDriveTok = (restored['accessToken'] ?? '').toString();
+          if (freshDriveTok.isNotEmpty) {
+            _accessToken = freshDriveTok;
+            _accessTokenMintedAt = DateTime.now();
+            final gemTok = (restored['geminiAccessToken'] ?? '').toString();
+            if (gemTok.isNotEmpty) {
+              _geminiAccessToken = gemTok;
+              _geminiTokenMintedAt = DateTime.now();
+              _geminiPermissionGranted = true;
+            }
+            _lastError = null;
+            await _saveAndroidLocalStore();
+            notifyListeners();
+            return true;
+          }
+          // Transient offline/network failure: keep _signedIn = true permanently!
+          notifyListeners();
         }
-        _lastError = null;
-        notifyListeners();
-        return true;
       }
     } catch (_) {}
 
@@ -236,6 +338,7 @@ class CdkSyncService extends ChangeNotifier {
           final tok = (data['access_token'] ?? '').toString();
           if (tok.isNotEmpty) {
             _accessToken = tok;
+            _accessTokenMintedAt = DateTime.now();
             _signedIn = true;
             await _saveAndroidLocalStore();
             notifyListeners();
@@ -248,6 +351,80 @@ class CdkSyncService extends ChangeNotifier {
     return _signedIn && _accessToken.isNotEmpty;
   }
 
+  @visibleForTesting
+  void applyLocalStoreMapForTest(Map<String, dynamic> map) {
+    _applyLocalStoreMap(map);
+  }
+
+  @visibleForTesting
+  Map<String, dynamic> buildLocalStoreMapForTest() {
+    return _buildLocalStoreMap();
+  }
+
+  void _applyLocalStoreMap(Map<String, dynamic> map) {
+    _driveRootFolderId = (map['driveFolderId'] ?? '').toString();
+    _driveAttFolderId = (map['attachmentsFolderId'] ?? '').toString();
+    _driveDbFileId = (map['driveDbFileId'] ?? '').toString();
+    final savedSheetId = (map['spreadsheetId'] ?? '').toString();
+    final savedSheetUrl = (map['spreadsheetUrl'] ?? '').toString();
+    if (savedSheetId.isNotEmpty) _spreadsheetId = savedSheetId;
+    if (savedSheetUrl.isNotEmpty) _spreadsheetUrl = savedSheetUrl;
+    _refreshToken = (map['refreshToken'] ?? '').toString();
+    _userEmail = (map['userEmail'] ?? '').toString();
+    _userName = (map['userName'] ?? '').toString();
+    _userPhotoUrl = (map['userPhotoUrl'] ?? '').toString();
+    if (map.containsKey('signedIn')) {
+      _signedIn = map['signedIn'] == true;
+    } else {
+      // Backwards-compatible upgrade from older builds: keep existing signed-in users logged in
+      _signedIn = _userEmail.trim().isNotEmpty;
+    }
+    if (map['geminiPermissionGranted'] == true) {
+      _geminiPermissionGranted = true;
+    }
+    _nextIssueNumber = (map['nextIssueNumber'] as num?)?.toInt() ?? 1001;
+    _lastUsedPlatform = (map['lastUsedPlatform'] ?? '').toString();
+    if (map['deletedIssueIds'] is Map) {
+      _deletedIssueIds = (map['deletedIssueIds'] as Map).map(
+        (k, v) => MapEntry(k.toString(), v.toString()),
+      );
+    }
+    if (map['issues'] is List) {
+      _issues = (map['issues'] as List)
+          .whereType<Map>()
+          .map((e) => CdkIssue.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    }
+    if (map['latestInsights'] is Map) {
+      _latestInsightsReport = CdkGeminiInsightsReport.fromJson(
+        Map<String, dynamic>.from(map['latestInsights'] as Map),
+      );
+    }
+  }
+
+  Map<String, dynamic> _buildLocalStoreMap() {
+    return <String, dynamic>{
+      'signedIn': _signedIn,
+      'driveFolderId': _driveRootFolderId,
+      'attachmentsFolderId': _driveAttFolderId,
+      'driveDbFileId': _driveDbFileId,
+      'spreadsheetId': _spreadsheetId,
+      'spreadsheetUrl': _spreadsheetUrl,
+      'refreshToken': _refreshToken,
+      'userEmail': _userEmail,
+      'userName': _userName,
+      'userPhotoUrl': _userPhotoUrl,
+      'geminiPermissionGranted': _geminiPermissionGranted,
+      'nextIssueNumber': _nextIssueNumber,
+      'lastUsedPlatform': defaultNextPlatform,
+      'deletedIssueIds': _deletedIssueIds,
+      'updatedAt': DateTime.now().toUtc().toIso8601String(),
+      'issues': _issues.map((e) => e.toJson()).toList(),
+      if (_latestInsightsReport != null)
+        'latestInsights': _latestInsightsReport!.toJson(),
+    };
+  }
+
   Future<void> _loadAndroidLocalStore() async {
     if (kIsWeb) return;
     try {
@@ -255,56 +432,18 @@ class CdkSyncService extends ChangeNotifier {
           await _nativeChannel.invokeMethod<String>('readLocalStore') ?? '';
       if (raw.trim().isEmpty) return;
       final map = jsonDecode(raw) as Map<String, dynamic>;
-      _driveRootFolderId = (map['driveFolderId'] ?? '').toString();
-      _driveAttFolderId = (map['attachmentsFolderId'] ?? '').toString();
-      _driveDbFileId = (map['driveDbFileId'] ?? '').toString();
-      _spreadsheetId = (map['spreadsheetId'] ?? '').toString();
-      _spreadsheetUrl = (map['spreadsheetUrl'] ?? '').toString();
-      _refreshToken = (map['refreshToken'] ?? '').toString();
-      _userEmail = (map['userEmail'] ?? '').toString();
-      _userName = (map['userName'] ?? '').toString();
-      _nextIssueNumber = (map['nextIssueNumber'] as num?)?.toInt() ?? 1001;
-      _lastUsedPlatform = (map['lastUsedPlatform'] ?? '').toString();
-      if (map['deletedIssueIds'] is Map) {
-        _deletedIssueIds = (map['deletedIssueIds'] as Map).map(
-          (k, v) => MapEntry(k.toString(), v.toString()),
-        );
-      }
-      if (map['issues'] is List) {
-        _issues = (map['issues'] as List)
-            .whereType<Map>()
-            .map((e) => CdkIssue.fromJson(Map<String, dynamic>.from(e)))
-            .toList();
-      }
-      if (map['latestInsights'] is Map) {
-        _latestInsightsReport = CdkGeminiInsightsReport.fromJson(
-          Map<String, dynamic>.from(map['latestInsights'] as Map),
-        );
-      }
+      _applyLocalStoreMap(map);
       notifyListeners();
     } catch (_) {}
   }
 
   Future<void> _saveAndroidLocalStore() async {
-    if (kIsWeb) return;
+    if (kIsWeb) {
+      _persistWebAuthSession();
+      return;
+    }
     try {
-      final payload = jsonEncode({
-        'driveFolderId': _driveRootFolderId,
-        'attachmentsFolderId': _driveAttFolderId,
-        'driveDbFileId': _driveDbFileId,
-        'spreadsheetId': _spreadsheetId,
-        'spreadsheetUrl': _spreadsheetUrl,
-        'refreshToken': _refreshToken,
-        'userEmail': _userEmail,
-        'userName': _userName,
-        'nextIssueNumber': _nextIssueNumber,
-        'lastUsedPlatform': defaultNextPlatform,
-        'deletedIssueIds': _deletedIssueIds,
-        'updatedAt': DateTime.now().toUtc().toIso8601String(),
-        'issues': _issues.map((e) => e.toJson()).toList(),
-        if (_latestInsightsReport != null)
-          'latestInsights': _latestInsightsReport!.toJson(),
-      });
+      final payload = jsonEncode(_buildLocalStoreMap());
       await _nativeChannel
           .invokeMethod('writeLocalStore', <String, dynamic>{'json': payload});
     } catch (_) {}
@@ -331,9 +470,13 @@ class CdkSyncService extends ChangeNotifier {
           _userEmail = (nativeRes['email'] ?? '').toString();
           _userName = (nativeRes['displayName'] ?? _userEmail).toString();
           _accessToken = tok;
+          _accessTokenMintedAt = DateTime.now();
           final gemTok = (nativeRes['geminiAccessToken'] ?? '').toString();
           if (gemTok.isNotEmpty) {
             _geminiAccessToken = gemTok;
+            _geminiTokenMintedAt = DateTime.now();
+            _geminiPermissionGranted = true;
+          } else if (nativeRes['geminiGranted'] == true) {
             _geminiPermissionGranted = true;
           }
           await _fetchGoogleUserInfoIfAvailable();
@@ -403,6 +546,7 @@ class CdkSyncService extends ChangeNotifier {
     if (res.statusCode == 200) {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       _applyBackendPayload(data);
+      _persistWebAuthSession();
       await _saveAndroidLocalStore();
       notifyListeners();
       return _signedIn;
@@ -411,12 +555,18 @@ class CdkSyncService extends ChangeNotifier {
   }
 
   void _applyBackendPayload(Map<String, dynamic> data) {
-    if (data['signedIn'] is bool) _signedIn = data['signedIn'] as bool;
+    // Only promote _signedIn to true; NEVER automatically log out a signed-in user!
+    if (data['signedIn'] == true) {
+      _signedIn = true;
+    }
     if (data['user'] is Map) {
       final u = Map<String, dynamic>.from(data['user'] as Map);
-      _userEmail = (u['email'] ?? _userEmail).toString();
-      _userName = (u['displayName'] ?? _userEmail).toString();
-      _userPhotoUrl = (u['photoUrl'] ?? '').toString();
+      final em = (u['email'] ?? '').toString();
+      final nm = (u['displayName'] ?? '').toString();
+      final pic = (u['photoUrl'] ?? '').toString();
+      if (em.isNotEmpty) _userEmail = em;
+      if (nm.isNotEmpty) _userName = nm;
+      if (pic.isNotEmpty) _userPhotoUrl = pic;
     }
     if ((data['spreadsheetUrl'] ?? '').toString().isNotEmpty) {
       _spreadsheetUrl = data['spreadsheetUrl'].toString();
@@ -442,6 +592,8 @@ class CdkSyncService extends ChangeNotifier {
     }
   }
 
+  /// Manual Sign Out — the ONLY code path that sets `_signedIn = false`
+  /// (aside from deleting app/browser data from the device).
   Future<void> signOut() async {
     try {
       if (!kIsWeb) {
@@ -458,13 +610,16 @@ class CdkSyncService extends ChangeNotifier {
     } catch (_) {}
     _signedIn = false;
     _accessToken = '';
+    _accessTokenMintedAt = null;
     _geminiAccessToken = '';
+    _geminiTokenMintedAt = null;
     _geminiPermissionGranted = false;
     _geminiPromptShownThisSession = false;
     _refreshToken = '';
     _userEmail = '';
     _userName = '';
     _userPhotoUrl = '';
+    _persistWebAuthSession();
     // Keep _issues and _latestInsightsReport intact so past tickets stay visible when signed out!
     await _saveAndroidLocalStore();
     notifyListeners();
@@ -713,8 +868,10 @@ class CdkSyncService extends ChangeNotifier {
     try {
       bool ok = false;
       if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
-        if (_accessToken.isEmpty) {
-          await _restoreOrRefreshNativeToken(invalidateToken: null);
+        if (_isAccessTokenStale) {
+          await _ensureFreshDriveAccessToken(
+            forceInvalidate: _accessToken.isNotEmpty,
+          );
         }
         if (_accessToken.isNotEmpty) {
           ok = await _syncDirectWithGoogleDriveAndSheets(
@@ -724,6 +881,7 @@ class CdkSyncService extends ChangeNotifier {
         } else if (apiBaseUrl.isNotEmpty) {
           ok = await _syncViaBackendServer();
         } else {
+          // Device may be temporarily offline; pull read-only feed if reachable while keeping _signedIn = true
           ok = await _syncPublicReadOnlyFeed();
         }
       } else if (kIsWeb || apiBaseUrl.isNotEmpty) {
@@ -779,6 +937,36 @@ class CdkSyncService extends ChangeNotifier {
     return true;
   }
 
+  Future<T> _runWithDriveAuthRetry<T>(
+    Future<T> Function(String token) operation,
+  ) async {
+    if (_isAccessTokenStale) {
+      await _ensureFreshDriveAccessToken(
+        forceInvalidate: _accessToken.isNotEmpty,
+      );
+    }
+    if (_accessToken.isEmpty) {
+      await _ensureFreshDriveAccessToken(forceInvalidate: false);
+    }
+    if (_accessToken.isEmpty) {
+      throw Exception(
+        'Waiting for network connection to refresh Google Drive token — your account remains signed in.',
+      );
+    }
+    try {
+      return await operation(_accessToken);
+    } on _DriveAuthExpiredException {
+      final refreshed =
+          await _ensureFreshDriveAccessToken(forceInvalidate: true);
+      if (refreshed && _accessToken.isNotEmpty) {
+        return await operation(_accessToken);
+      }
+      throw Exception(
+        'Could not refresh Google Drive token right now — check your connection and try again.',
+      );
+    }
+  }
+
   // ===========================================================================
   // Direct Google Drive v3 + Google Sheets v4 Multi-Device Sync Engine
   // ===========================================================================
@@ -814,9 +1002,8 @@ class CdkSyncService extends ChangeNotifier {
       return true;
     } on _DriveAuthExpiredException {
       if (allowRetryOn401) {
-        final refreshed = await _restoreOrRefreshNativeToken(
-          invalidateToken: _accessToken,
-        );
+        final refreshed =
+            await _ensureFreshDriveAccessToken(forceInvalidate: true);
         if (refreshed && _accessToken.isNotEmpty) {
           return _syncDirectWithGoogleDriveAndSheets(
             pushAfterMerge: pushAfterMerge,
@@ -824,7 +1011,8 @@ class CdkSyncService extends ChangeNotifier {
           );
         }
       }
-      _lastError = 'Session expired — tap Sign in with Google to reconnect.';
+      // Keep user signed in permanently; retry automatically on next poll/resume
+      _lastError = null;
       return false;
     }
   }
@@ -1124,15 +1312,16 @@ class CdkSyncService extends ChangeNotifier {
         'https://docs.google.com/spreadsheets/d/$_spreadsheetId/edit';
 
     // Ensure "Issues" tab exists (in case spreadsheet was created with Sheet1)
-    try {
-      final metaRes = await http
-          .get(
-            Uri.parse(
-                'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId?fields=sheets.properties'),
-            headers: headers,
-          )
-          .timeout(const Duration(seconds: 12));
-      if (metaRes.statusCode == 200) {
+    final metaRes = await http
+        .get(
+          Uri.parse(
+              'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId?fields=sheets.properties'),
+          headers: headers,
+        )
+        .timeout(const Duration(seconds: 12));
+    if (metaRes.statusCode == 401) throw const _DriveAuthExpiredException();
+    if (metaRes.statusCode == 200) {
+      try {
         final sheets = (jsonDecode(metaRes.body)['sheets'] as List?) ?? const [];
         final hasIssues = sheets.any(
           (s) => (s['properties']?['title'] ?? '') == sheetTabName,
@@ -1158,8 +1347,8 @@ class CdkSyncService extends ChangeNotifier {
             }),
           );
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
     final sorted = <CdkIssue>[..._issues]
       ..sort((a, b) => b.issueNumber.compareTo(a.issueNumber));
@@ -1196,15 +1385,16 @@ class CdkSyncService extends ChangeNotifier {
       ]);
     }
 
-    await http
+    final clearRes = await http
         .post(
           Uri.parse(
               'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId/values/${Uri.encodeComponent('$sheetTabName!A1:L1000')}:clear'),
           headers: headers,
         )
         .timeout(const Duration(seconds: 15));
+    if (clearRes.statusCode == 401) throw const _DriveAuthExpiredException();
 
-    await http
+    final putRes = await http
         .put(
           Uri.parse(
               'https://sheets.googleapis.com/v4/spreadsheets/$_spreadsheetId/values/${Uri.encodeComponent('$sheetTabName!A1')}?valueInputOption=RAW'),
@@ -1216,6 +1406,7 @@ class CdkSyncService extends ChangeNotifier {
           }),
         )
         .timeout(const Duration(seconds: 20));
+    if (putRes.statusCode == 401) throw const _DriveAuthExpiredException();
   }
 
   Map<String, dynamic> _exportLocalSnapshot() {
@@ -1427,52 +1618,54 @@ class CdkSyncService extends ChangeNotifier {
   }) async {
     await _ensureSignedInForMutation();
     final cleanUrgency = CdkIssue.normalizeUrgency(urgency);
-    if (!kIsWeb && _accessToken.isNotEmpty) {
+    if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
       _isSyncing = true;
       notifyListeners();
       try {
-        // Pull latest remote state first so issue numbers never collide across devices!
-        final folders = await _ensureDriveFolders(_accessToken);
-        _driveRootFolderId = folders.$1;
-        _driveAttFolderId = folders.$2;
-        final pulled = await _pullDbJsonFromDrive(_accessToken, _driveRootFolderId);
-        if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
-        if (pulled.$2 != null) _mergeRemoteSnapshotIntoLocal(pulled.$2!);
+        final created = await _runWithDriveAuthRetry<CdkIssue>((token) async {
+          // Pull latest remote state first so issue numbers never collide across devices!
+          final folders = await _ensureDriveFolders(token);
+          _driveRootFolderId = folders.$1;
+          _driveAttFolderId = folders.$2;
+          final pulled = await _pullDbJsonFromDrive(token, _driveRootFolderId);
+          if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
+          if (pulled.$2 != null) _mergeRemoteSnapshotIntoLocal(pulled.$2!);
 
-        final uploadedAtts = <IssueAttachment>[];
-        for (final f in files) {
-          final att = await _uploadStagedFileToDrive(
-            _accessToken,
-            _driveAttFolderId,
-            f,
+          final uploadedAtts = <IssueAttachment>[];
+          for (final f in files) {
+            final att = await _uploadStagedFileToDrive(
+              token,
+              _driveAttFolderId,
+              f,
+            );
+            uploadedAtts.add(att);
+          }
+
+          final nowIso = DateTime.now().toUtc().toIso8601String();
+          final maxNum =
+              _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber));
+          final num = max(_nextIssueNumber, maxNum + 1);
+          _nextIssueNumber = num + 1;
+
+          return CdkIssue(
+            id: 'iss_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(99999)}',
+            issueCode: 'CDK-$num',
+            issueNumber: num,
+            platform: platform,
+            description: description.trim(),
+            evidenceLink: evidenceLink.trim(),
+            status: 'Open',
+            urgency: cleanUrgency,
+            attachments: uploadedAtts,
+            notes: const <IssueNote>[],
+            createdByEmail: _userEmail,
+            createdByName: _userName.isNotEmpty ? _userName : _userEmail,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            statusUpdatedAt: nowIso,
+            urgencyUpdatedAt: cleanUrgency != null ? nowIso : '',
           );
-          uploadedAtts.add(att);
-        }
-
-        final nowIso = DateTime.now().toUtc().toIso8601String();
-        final maxNum =
-            _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber));
-        final num = max(_nextIssueNumber, maxNum + 1);
-        _nextIssueNumber = num + 1;
-
-        final created = CdkIssue(
-          id: 'iss_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(99999)}',
-          issueCode: 'CDK-$num',
-          issueNumber: num,
-          platform: platform,
-          description: description.trim(),
-          evidenceLink: evidenceLink.trim(),
-          status: 'Open',
-          urgency: cleanUrgency,
-          attachments: uploadedAtts,
-          notes: const <IssueNote>[],
-          createdByEmail: _userEmail,
-          createdByName: _userName.isNotEmpty ? _userName : _userEmail,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          statusUpdatedAt: nowIso,
-          urgencyUpdatedAt: cleanUrgency != null ? nowIso : '',
-        );
+        });
 
         _issues = <CdkIssue>[created, ..._issues];
         await _saveAndroidLocalStore();
@@ -1523,7 +1716,7 @@ class CdkSyncService extends ChangeNotifier {
     await _saveAndroidLocalStore();
     notifyListeners();
 
-    if (!kIsWeb && _accessToken.isNotEmpty) {
+    if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
       await syncOnAppOpen(pushAfterMerge: true);
       return;
     }
@@ -1561,7 +1754,7 @@ class CdkSyncService extends ChangeNotifier {
     await _saveAndroidLocalStore();
     notifyListeners();
 
-    if (!kIsWeb && _accessToken.isNotEmpty) {
+    if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
       await syncOnAppOpen(pushAfterMerge: true);
       return;
     }
@@ -1596,7 +1789,7 @@ class CdkSyncService extends ChangeNotifier {
     await _saveAndroidLocalStore();
     notifyListeners();
 
-    if (!kIsWeb && _accessToken.isNotEmpty) {
+    if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
       await syncOnAppOpen(pushAfterMerge: true);
       return;
     }
@@ -1629,7 +1822,7 @@ class CdkSyncService extends ChangeNotifier {
     await _saveAndroidLocalStore();
     notifyListeners();
 
-    if (!kIsWeb && _accessToken.isNotEmpty) {
+    if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
       await syncOnAppOpen(pushAfterMerge: true);
       return;
     }
@@ -1671,7 +1864,7 @@ class CdkSyncService extends ChangeNotifier {
       notifyListeners();
     }
 
-    if (!kIsWeb && _accessToken.isNotEmpty) {
+    if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
       await syncOnAppOpen(pushAfterMerge: true);
       return;
     }
@@ -1698,6 +1891,70 @@ class CdkSyncService extends ChangeNotifier {
   // Google Gemini OAuth Permission + Multi-Issue Parsing & Batch Creation
   // ===========================================================================
 
+  /// Silently mints/refreshes the Gemini OAuth access token for an already-authorized
+  /// Gmail account without showing any consent prompt.
+  Future<bool> _restoreOrRefreshGeminiToken({String? invalidateToken}) async {
+    if (!_signedIn) return false;
+    if (kIsWeb) {
+      if (_geminiPermissionGranted && embeddedWebClientId.isNotEmpty) {
+        final webRes = await requestWebGeminiTokenBridge(
+          embeddedWebClientId,
+          _userEmail,
+          forceConsent: false,
+        );
+        final tok = (webRes['geminiAccessToken'] ?? '').toString();
+        if (webRes['granted'] == true && tok.isNotEmpty) {
+          _geminiAccessToken = tok;
+          _geminiTokenMintedAt = DateTime.now();
+          _geminiPermissionGranted = true;
+          _persistWebAuthSession();
+          notifyListeners();
+          return true;
+        }
+      }
+      return _geminiAccessToken.isNotEmpty;
+    }
+
+    try {
+      final res = await _nativeChannel.invokeMapMethod<String, dynamic>(
+        'restoreGeminiSession',
+        <String, dynamic>{
+          'email': _userEmail,
+          'invalidateToken': invalidateToken,
+        },
+      );
+      final tok = (res?['geminiAccessToken'] ?? '').toString();
+      if (tok.isNotEmpty) {
+        _geminiAccessToken = tok;
+        _geminiTokenMintedAt = DateTime.now();
+        _geminiPermissionGranted = true;
+        await _saveAndroidLocalStore();
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Ensures a fresh Gemini OAuth token is ready, refreshing silently first if
+  /// permission was already granted.
+  Future<bool> _ensureFreshGeminiAccessToken({bool forceInvalidate = false}) async {
+    if (!forceInvalidate && !_isGeminiTokenStale) {
+      return true;
+    }
+    if (_geminiPermissionGranted) {
+      final tokToClear =
+          (forceInvalidate || _isGeminiTokenStale) && _geminiAccessToken.isNotEmpty
+              ? _geminiAccessToken
+              : null;
+      final ok = await _restoreOrRefreshGeminiToken(invalidateToken: tokToClear);
+      if (ok && _geminiAccessToken.isNotEmpty) return true;
+    }
+    return requestGeminiPermission(
+      invalidateToken: forceInvalidate ? _geminiAccessToken : null,
+    );
+  }
+
   /// Requests OAuth permission (`generative-language.retriever` + `cloud-platform`)
   /// using the exact Gmail account the user used to log in.
   Future<bool> requestGeminiPermission({String? invalidateToken}) async {
@@ -1710,12 +1967,17 @@ class CdkSyncService extends ChangeNotifier {
 
     if (kIsWeb) {
       if (embeddedWebClientId.isNotEmpty) {
-        final webRes =
-            await requestWebGeminiTokenBridge(embeddedWebClientId, _userEmail);
+        final webRes = await requestWebGeminiTokenBridge(
+          embeddedWebClientId,
+          _userEmail,
+          forceConsent: !_geminiPermissionGranted,
+        );
         final tok = (webRes['geminiAccessToken'] ?? '').toString();
         if (webRes['granted'] == true && tok.isNotEmpty) {
           _geminiAccessToken = tok;
+          _geminiTokenMintedAt = DateTime.now();
           _geminiPermissionGranted = true;
+          _persistWebAuthSession();
           notifyListeners();
           return true;
         }
@@ -1735,8 +1997,10 @@ class CdkSyncService extends ChangeNotifier {
         final tok = (res['geminiAccessToken'] ?? '').toString();
         if (tok.isNotEmpty) {
           _geminiAccessToken = tok;
+          _geminiTokenMintedAt = DateTime.now();
           _geminiPermissionGranted = true;
           _lastError = null;
+          await _saveAndroidLocalStore();
           notifyListeners();
           return true;
         }
@@ -1766,9 +2030,9 @@ class CdkSyncService extends ChangeNotifier {
       throw Exception('Please describe one or more issues to parse.');
     }
 
-    // Ensure Gemini permission & OAuth token are obtained from the logged-in Gmail account
-    if (_geminiAccessToken.isEmpty) {
-      final granted = await requestGeminiPermission();
+    // Ensure a fresh Gemini OAuth token is obtained/refreshed from the logged-in Gmail account
+    if (_isGeminiTokenStale) {
+      final granted = await _ensureFreshGeminiAccessToken();
       if (!granted || _geminiAccessToken.isEmpty) {
         if (kIsWeb && apiBaseUrl.isNotEmpty) {
           final res = await http
@@ -2006,7 +2270,7 @@ class CdkSyncService extends ChangeNotifier {
 
       if (res.statusCode == 401 && allowTokenRefreshRetry) {
         final refreshed =
-            await requestGeminiPermission(invalidateToken: _geminiAccessToken);
+            await _ensureFreshGeminiAccessToken(forceInvalidate: true);
         if (refreshed && _geminiAccessToken.isNotEmpty) {
           return _invokeGeminiStructuredJson(
             systemPrompt: systemPrompt,
@@ -2163,71 +2427,78 @@ Rules:
     if (drafts.isEmpty) return const <CdkIssue>[];
     await _ensureSignedInForMutation();
 
-    if (!kIsWeb && _accessToken.isNotEmpty) {
+    if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
       _isSyncing = true;
       notifyListeners();
       try {
-        final folders = await _ensureDriveFolders(_accessToken);
-        _driveRootFolderId = folders.$1;
-        _driveAttFolderId = folders.$2;
-        final pulled =
-            await _pullDbJsonFromDrive(_accessToken, _driveRootFolderId);
-        if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
-        if (pulled.$2 != null) _mergeRemoteSnapshotIntoLocal(pulled.$2!);
+        final createdList =
+            await _runWithDriveAuthRetry<List<CdkIssue>>((token) async {
+          final folders = await _ensureDriveFolders(token);
+          _driveRootFolderId = folders.$1;
+          _driveAttFolderId = folders.$2;
+          final pulled =
+              await _pullDbJsonFromDrive(token, _driveRootFolderId);
+          if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
+          if (pulled.$2 != null) _mergeRemoteSnapshotIntoLocal(pulled.$2!);
 
-        final uploadedAtts = <IssueAttachment>[];
-        for (final f in sharedFiles) {
-          final att = await _uploadStagedFileToDrive(
-            _accessToken,
-            _driveAttFolderId,
-            f,
+          final uploadedAtts = <IssueAttachment>[];
+          for (final f in sharedFiles) {
+            final att = await _uploadStagedFileToDrive(
+              token,
+              _driveAttFolderId,
+              f,
+            );
+            uploadedAtts.add(att);
+          }
+
+          var nextNum = max(
+            _nextIssueNumber,
+            _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber)) +
+                1,
           );
-          uploadedAtts.add(att);
-        }
 
-        var nextNum = max(
-          _nextIssueNumber,
-          _issues.fold<int>(1000, (prev, el) => max(prev, el.issueNumber)) + 1,
-        );
+          final builtList = <CdkIssue>[];
+          final baseMs = DateTime.now().millisecondsSinceEpoch;
+          for (var i = 0; i < drafts.length; i++) {
+            final d = drafts[i];
+            final cleanDesc = scrubSequentialNumberPrefix(d.description);
+            if (cleanDesc.isEmpty) continue;
+            final stamp = DateTime.fromMillisecondsSinceEpoch(baseMs + i)
+                .toUtc()
+                .toIso8601String();
+            final num = nextNum++;
+            final link = d.evidenceLink.trim().isNotEmpty
+                ? d.evidenceLink.trim()
+                : sharedEvidenceLink.trim();
+            final cleanUrg =
+                CdkIssue.normalizeUrgency(d.urgency ?? sharedUrgency);
 
-        final createdList = <CdkIssue>[];
-        final baseMs = DateTime.now().millisecondsSinceEpoch;
-        for (var i = 0; i < drafts.length; i++) {
-          final d = drafts[i];
-          final cleanDesc = scrubSequentialNumberPrefix(d.description);
-          if (cleanDesc.isEmpty) continue;
-          final stamp = DateTime.fromMillisecondsSinceEpoch(baseMs + i)
-              .toUtc()
-              .toIso8601String();
-          final num = nextNum++;
-          final link = d.evidenceLink.trim().isNotEmpty
-              ? d.evidenceLink.trim()
-              : sharedEvidenceLink.trim();
-          final cleanUrg = CdkIssue.normalizeUrgency(d.urgency ?? sharedUrgency);
+            builtList.add(
+              CdkIssue(
+                id: 'iss_${baseMs}_${i}_${Random().nextInt(99999)}',
+                issueCode: 'CDK-$num',
+                issueNumber: num,
+                platform: d.platform,
+                description: cleanDesc,
+                evidenceLink: link,
+                status: 'Open',
+                urgency: cleanUrg,
+                attachments: uploadedAtts,
+                notes: const <IssueNote>[],
+                createdByEmail: _userEmail,
+                createdByName: _userName.isNotEmpty ? _userName : _userEmail,
+                createdAt: stamp,
+                updatedAt: stamp,
+                statusUpdatedAt: stamp,
+                urgencyUpdatedAt: cleanUrg != null ? stamp : '',
+              ),
+            );
+          }
 
-          createdList.add(
-            CdkIssue(
-              id: 'iss_${baseMs}_${i}_${Random().nextInt(99999)}',
-              issueCode: 'CDK-$num',
-              issueNumber: num,
-              platform: d.platform,
-              description: cleanDesc,
-              evidenceLink: link,
-              status: 'Open',
-              urgency: cleanUrg,
-              attachments: uploadedAtts,
-              notes: const <IssueNote>[],
-              createdByEmail: _userEmail,
-              createdByName: _userName.isNotEmpty ? _userName : _userEmail,
-              createdAt: stamp,
-              updatedAt: stamp,
-              statusUpdatedAt: stamp,
-              urgencyUpdatedAt: cleanUrg != null ? stamp : '',
-            ),
-          );
-        }
+          _nextIssueNumber = nextNum;
+          return builtList;
+        });
 
-        _nextIssueNumber = nextNum;
         if (createdList.isNotEmpty) {
           _lastUsedPlatform = createdList.last.platform;
           _issues = <CdkIssue>[...createdList.reversed, ..._issues];
@@ -2287,8 +2558,8 @@ Rules:
       );
     }
 
-    if (_geminiAccessToken.isEmpty) {
-      final granted = await requestGeminiPermission();
+    if (_isGeminiTokenStale) {
+      final granted = await _ensureFreshGeminiAccessToken();
       if (!granted || _geminiAccessToken.isEmpty) {
         if (kIsWeb && apiBaseUrl.isNotEmpty) {
           final res = await http

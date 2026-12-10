@@ -58,7 +58,7 @@
       window.addEventListener('online', function () { cb(); });
     };
 
-    window.cdkRequestWebGeminiToken = function (clientId, emailHint) {
+    window.cdkRequestWebGeminiToken = function (clientId, emailHint, forceConsent) {
       return new Promise(function (resolve) {
         if (!clientId || !window.google || !window.google.accounts || !window.google.accounts.oauth2) {
           resolve(JSON.stringify({ granted: false, error: 'Google Identity Services unavailable.' }));
@@ -68,16 +68,37 @@
           client_id: clientId,
           scope: 'https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform',
           hint: emailHint || '',
+          error_callback: function (err) {
+            resolve(JSON.stringify({ granted: false, error: (err && (err.message || err.type)) || 'Token request failed.' }));
+          },
           callback: function (resp) {
             if (resp && resp.access_token) {
-              resolve(JSON.stringify({ granted: true, geminiAccessToken: resp.access_token }));
+              resolve(JSON.stringify({ granted: true, geminiAccessToken: resp.access_token, expiresIn: resp.expires_in || 3500 }));
             } else {
               resolve(JSON.stringify({ granted: false, error: (resp && (resp.error_description || resp.error)) || 'Permission denied.' }));
             }
           }
         });
-        tc.requestAccessToken({ prompt: 'consent' });
+        tc.requestAccessToken({ prompt: forceConsent ? 'consent' : '', hint: emailHint || undefined });
       });
+    };
+
+    window.cdkReadWebAuthSession = function () {
+      try {
+        return localStorage.getItem('cdk_issue_monitor_flutter_web_auth_v1') || '';
+      } catch (_) {
+        return '';
+      }
+    };
+
+    window.cdkWriteWebAuthSession = function (jsonStr) {
+      try {
+        if (!jsonStr) {
+          localStorage.removeItem('cdk_issue_monitor_flutter_web_auth_v1');
+        } else {
+          localStorage.setItem('cdk_issue_monitor_flutter_web_auth_v1', jsonStr);
+        }
+      } catch (_) {}
     };
   </script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>

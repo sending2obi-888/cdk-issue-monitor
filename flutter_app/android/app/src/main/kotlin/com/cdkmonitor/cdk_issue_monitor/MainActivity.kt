@@ -31,7 +31,9 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.cdkmonitor.app/native"
         private const val PREFS_NAME = "cdk_issue_monitor_prefs"
+        private const val KEY_SIGNED_IN = "is_signed_in"
         private const val KEY_EMAIL = "signed_in_email"
+        private const val KEY_DISPLAY_NAME = "signed_in_display_name"
         private const val KEY_GEMINI_GRANTED = "gemini_permission_granted"
         private const val LOCAL_STORE_FILE = "cdk_issue_monitor_local_cache.json"
 
@@ -100,13 +102,13 @@ class MainActivity : FlutterActivity() {
                                 "packageName" to packageName,
                                 "sha1" to computeSigningSha1(),
                                 "savedEmail" to getSavedEmail(),
+                                "signedIn" to isMarkedSignedIn(),
                                 "geminiGranted" to isGeminiMarkedGranted()
                             )
                         )
                     }
                     "signOut" -> {
-                        saveEmail("")
-                        setGeminiMarkedGranted(false)
+                        clearSavedAccountOnManualSignOut()
                         buildGoogleSignInClient().signOut().addOnCompleteListener {
                             result.success(mapOf("signedIn" to false))
                         }
@@ -144,10 +146,39 @@ class MainActivity : FlutterActivity() {
             .getString(KEY_EMAIL, "")?.trim() ?: ""
     }
 
-    private fun saveEmail(email: String) {
+    private fun getSavedDisplayName(): String {
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DISPLAY_NAME, "")?.trim() ?: ""
+    }
+
+    private fun isMarkedSignedIn(): Boolean {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.contains(KEY_SIGNED_IN)) {
+            return prefs.getBoolean(KEY_SIGNED_IN, false) && getSavedEmail().isNotEmpty()
+        }
+        return getSavedEmail().isNotEmpty()
+    }
+
+    private fun saveSignedInAccount(email: String, displayName: String = "") {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isEmpty()) return
         val edit = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        if (email.isBlank()) edit.remove(KEY_EMAIL) else edit.putString(KEY_EMAIL, email.trim())
+        edit.putBoolean(KEY_SIGNED_IN, true)
+        edit.putString(KEY_EMAIL, cleanEmail)
+        if (displayName.trim().isNotEmpty()) {
+            edit.putString(KEY_DISPLAY_NAME, displayName.trim())
+        }
         edit.apply()
+    }
+
+    private fun clearSavedAccountOnManualSignOut() {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SIGNED_IN, false)
+            .remove(KEY_EMAIL)
+            .remove(KEY_DISPLAY_NAME)
+            .putBoolean(KEY_GEMINI_GRANTED, false)
+            .apply()
     }
 
     private fun isGeminiMarkedGranted(): Boolean {
@@ -209,6 +240,13 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun restoreSavedSession(invalidateToken: String?, result: MethodChannel.Result) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        // If user explicitly signed out, KEY_SIGNED_IN is false — do not auto-sign back in via last GoogleSignIn account
+        val explicitlySignedOut = prefs.contains(KEY_SIGNED_IN) && !prefs.getBoolean(KEY_SIGNED_IN, false)
+        if (explicitlySignedOut) {
+            result.success(mapOf("signedIn" to false))
+            return
+        }
         val savedEmail = getSavedEmail().ifEmpty {
             GoogleSignIn.getLastSignedInAccount(this)?.email?.trim() ?: ""
         }
@@ -216,10 +254,12 @@ class MainActivity : FlutterActivity() {
             result.success(mapOf("signedIn" to false))
             return
         }
+        saveSignedInAccount(savedEmail)
         mintDriveTokenForAccount(
             email = savedEmail,
             invalidateToken = invalidateToken,
             allowInteractiveConsent = false,
+            keepSignedInOnFailure = true,
             callback = result
         )
     }
@@ -228,6 +268,7 @@ class MainActivity : FlutterActivity() {
         email: String,
         invalidateToken: String?,
         allowInteractiveConsent: Boolean,
+        keepSignedInOnFailure: Boolean = false,
         callback: MethodChannel.Result
     ) {
         val cleanEmail = email.trim()
@@ -247,7 +288,7 @@ class MainActivity : FlutterActivity() {
                     account,
                     DRIVE_OAUTH_SCOPES
                 )
-                saveEmail(cleanEmail)
+                saveSignedInAccount(cleanEmail)
 
                 // Also silently mint Gemini token if already granted on this account
                 var geminiToken = ""
@@ -263,15 +304,17 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                val savedDisplayName = getSavedDisplayName().ifEmpty { cleanEmail }
                 runOnUiThread {
                     callback.success(
                         mapOf(
                             "signedIn" to true,
+                            "tokenRefreshed" to true,
                             "email" to cleanEmail,
-                            "displayName" to cleanEmail,
+                            "displayName" to savedDisplayName,
                             "accessToken" to driveToken,
                             "geminiAccessToken" to geminiToken,
-                            "geminiGranted" to geminiToken.isNotEmpty()
+                            "geminiGranted" to (isGeminiMarkedGranted() || geminiToken.isNotEmpty())
                         )
                     )
                 }
@@ -283,10 +326,16 @@ class MainActivity : FlutterActivity() {
                         startActivityForResult(consentIntent, REQ_GOOGLE_CONSENT)
                     }
                 } else {
+                    val savedDisplayName = getSavedDisplayName().ifEmpty { cleanEmail }
                     runOnUiThread {
                         callback.success(
                             mapOf(
-                                "signedIn" to false,
+                                "signedIn" to keepSignedInOnFailure,
+                                "tokenRefreshed" to false,
+                                "email" to if (keepSignedInOnFailure) cleanEmail else "",
+                                "displayName" to if (keepSignedInOnFailure) savedDisplayName else "",
+                                "accessToken" to "",
+                                "geminiGranted" to isGeminiMarkedGranted(),
                                 "selectedEmail" to cleanEmail,
                                 "needsConsent" to true
                             )
@@ -294,11 +343,18 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             } catch (e: Exception) {
+                val savedDisplayName = getSavedDisplayName().ifEmpty { cleanEmail }
                 runOnUiThread {
                     callback.success(
                         mapOf(
-                            "signedIn" to false,
-                            "needsOAuthRegistration" to true,
+                            "signedIn" to keepSignedInOnFailure,
+                            "tokenRefreshed" to false,
+                            "transientError" to keepSignedInOnFailure,
+                            "email" to if (keepSignedInOnFailure) cleanEmail else "",
+                            "displayName" to if (keepSignedInOnFailure) savedDisplayName else "",
+                            "accessToken" to "",
+                            "geminiGranted" to isGeminiMarkedGranted(),
+                            "needsOAuthRegistration" to !keepSignedInOnFailure,
                             "selectedEmail" to cleanEmail,
                             "packageName" to packageName,
                             "sha1" to computeSigningSha1(),
@@ -359,11 +415,12 @@ class MainActivity : FlutterActivity() {
                         startActivityForResult(consentIntent, REQ_GEMINI_CONSENT)
                     }
                 } else {
-                    setGeminiMarkedGranted(false)
+                    // Do NOT clear KEY_GEMINI_GRANTED on non-interactive refresh failure
                     runOnUiThread {
                         callback.success(
                             mapOf(
-                                "granted" to false,
+                                "granted" to isGeminiMarkedGranted(),
+                                "geminiAccessToken" to "",
                                 "needsConsent" to true
                             )
                         )
@@ -373,7 +430,9 @@ class MainActivity : FlutterActivity() {
                 runOnUiThread {
                     callback.success(
                         mapOf(
-                            "granted" to false,
+                            "granted" to isGeminiMarkedGranted(),
+                            "geminiAccessToken" to "",
+                            "transientError" to true,
                             "error" to (e.localizedMessage ?: e.javaClass.simpleName)
                         )
                     )
