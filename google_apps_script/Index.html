@@ -2759,12 +2759,14 @@ function readFileAsBase64(file) {
 const EMBEDDED_GOOGLE_WEB_CLIENT_ID =
   '950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o.apps.googleusercontent.com';
 const DRIVE_SCOPE =
-  'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
+  'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
 const GEMINI_SCOPE =
   'https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform';
 const DRIVE_ROOT_FOLDER = 'CDK Issue Monitor';
 const DRIVE_ATT_FOLDER = 'Attachments';
 const DRIVE_DB_FILE = 'cdk_issue_monitor_db.json';
+const PUBLIC_DB_FILE_ID = '1MKANv-OZw0GPFL_Xtr6ch3IV_t5bGuDd';
+const PUBLIC_SHEET_ID = '18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME';
 const SHEET_TITLE = 'CDK Website & Mobile App Issue Tracker';
 const SHEET_TAB = 'Issues';
 const SHEET_HEADERS = [
@@ -2782,8 +2784,7 @@ const SHEET_HEADERS = [
   'Urgency (1-5)',
 ];
 
-const DEFAULT_SHEET_URL =
-  'https://docs.google.com/spreadsheets/d/18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME/edit';
+const DEFAULT_SHEET_URL = `https://docs.google.com/spreadsheets/d/${PUBLIC_SHEET_ID}/edit`;
 const LOCAL_STORAGE_KEY = 'cdk_issue_monitor_standalone_v1';
 const GIS_SESSION_KEY = 'cdk_issue_monitor_gis_session_v1';
 const GIS_LAST_EMAIL_KEY = 'cdk_issue_monitor_gis_last_email_v1';
@@ -3534,104 +3535,219 @@ function parseAttachmentsFromSheetCell(cellText = '') {
     .filter((a) => a.name.length > 0);
 }
 
-async function fetchPublicReadOnlyTrackerBrowser() {
-  const store = readStandaloneStore();
-  const sheetId = store.spreadsheetId || '18j3oaWsDim-QAJwDHE0_trmJS6olWcD0V5idm9HyAME';
+function applyRemoteDbSnapshotIntoStore(store, remote) {
+  if (!remote || typeof remote !== 'object') return false;
+  store.deletedIssueIds = store.deletedIssueIds || {};
+  if (remote.deletedIssueIds && typeof remote.deletedIssueIds === 'object') {
+    for (const [delId, delTs] of Object.entries(remote.deletedIssueIds)) {
+      const prevTs = store.deletedIssueIds[delId] || '';
+      if (String(delTs || '') >= String(prevTs)) {
+        store.deletedIssueIds[delId] = delTs;
+      }
+    }
+  }
+  let changed = false;
+  if (Array.isArray(remote.issues)) {
+    store.issues = mergeIssueListsConflictFree(
+      store.issues || [],
+      remote.issues,
+      store.deletedIssueIds
+    );
+    changed = true;
+  }
+  store.nextIssueNumber = Math.max(
+    Number(store.nextIssueNumber || 1001),
+    Number(remote.nextIssueNumber || 1001)
+  );
+  if (remote.spreadsheetId) store.spreadsheetId = remote.spreadsheetId;
+  if (remote.spreadsheetUrl) store.spreadsheetUrl = remote.spreadsheetUrl;
+  if (remote.latestInsights && typeof remote.latestInsights === 'object') {
+    if (
+      !store.latestInsights ||
+      String(remote.latestInsights.generatedAt || '') >=
+        String(store.latestInsights.generatedAt || '')
+    ) {
+      store.latestInsights = remote.latestInsights;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+async function fetchPublicDriveDbJsonBrowser(dbFileId = PUBLIC_DB_FILE_ID) {
+  try {
+    const cb = Date.now();
+    const res = await fetch(
+      `https://drive.usercontent.google.com/download?id=${encodeURIComponent(
+        dbFileId
+      )}&export=download&cb=${cb}`,
+      {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
+      }
+    );
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (!text || !text.trimStart().startsWith('{')) return null;
+    const parsed = JSON.parse(text);
+    return parsed && Array.isArray(parsed.issues) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPublicSheetIssuesBrowser(sheetId = PUBLIC_SHEET_ID) {
   try {
     const res = await fetch(
       `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
         sheetId
       )}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(SHEET_TAB)}`,
-      { cache: 'no-store' }
-    );
-    if (res.ok) {
-      const text = await res.text();
-      const fb = text.indexOf('{');
-      const lb = text.lastIndexOf('}');
-      if (fb >= 0 && lb > fb) {
-        const gviz = JSON.parse(text.slice(fb, lb + 1));
-        const rows = gviz?.table?.rows || [];
-        const parsedSheetIssues = [];
-        for (const r of rows) {
-          const c = (idx) => {
-            const cell = r?.c?.[idx];
-            if (!cell || cell.v === null || cell.v === undefined) return '';
-            return String(cell.f || cell.v).trim();
-          };
-          const code = c(0);
-          if (!/^CDK-\d+$/i.test(code)) continue;
-          const num = Number(code.replace(/^CDK-/i, '')) || 1001;
-          const reporterRaw = c(8);
-          const emailMatch = reporterRaw.match(/<([^>]+)>/) || reporterRaw.match(/([^\s<>]+@[^\s<>]+)/);
-          const email = emailMatch ? emailMatch[1] : reporterRaw;
-          const createdAt = normalizeSheetTimestamp(c(9));
-          const updatedAt = normalizeSheetTimestamp(c(10)) || createdAt;
-          const sheetUrgency = normalizeUrgency(c(11));
-          parsedSheetIssues.push({
-            id: `readonly_sheet_${code.toUpperCase()}`,
-            issueCode: code.toUpperCase(),
-            issueNumber: num,
-            platform: c(1) === 'Mobile App' ? 'Mobile App' : 'Website',
-            status: STATUS_OPTIONS.includes(c(2)) ? c(2) : 'Open',
-            urgency: sheetUrgency,
-            description: c(3),
-            notes: parseNotesFromSheetCell(c(4)),
-            evidenceLink: c(6),
-            attachments: parseAttachmentsFromSheetCell(c(7)),
-            createdByEmail: email,
-            createdByName: reporterRaw.replace(/\s*<[^>]+>/, '').trim() || email,
-            createdAt,
-            updatedAt,
-            statusUpdatedAt: updatedAt,
-            urgencyUpdatedAt: sheetUrgency !== null ? updatedAt : '',
-          });
-        }
-        if (parsedSheetIssues.length > 0) {
-          // Merge with any previously cached real Drive issues by issueCode without duplicating
-          const existingByCode = new Map();
-          for (const ex of store.issues || []) {
-            if (ex?.issueCode) existingByCode.set(ex.issueCode.toUpperCase(), ex);
-          }
-          const combined = [];
-          const seenCodes = new Set();
-          for (const si of parsedSheetIssues) {
-            seenCodes.add(si.issueCode);
-            const ex = existingByCode.get(si.issueCode);
-            if (
-              ex &&
-              (!String(ex.id).startsWith('readonly_sheet_') ||
-                String(ex.updatedAt || '') > String(si.updatedAt || ''))
-            ) {
-              const sheetNewer = String(si.updatedAt || '') > String(ex.updatedAt || '');
-              combined.push({
-                ...ex,
-                platform: sheetNewer ? si.platform : ex.platform,
-                status: sheetNewer ? si.status : ex.status,
-                urgency: sheetNewer ? si.urgency : normalizeUrgency(ex.urgency ?? si.urgency),
-                description: sheetNewer ? si.description : ex.description,
-                notes: (si.notes?.length || 0) > (ex.notes?.length || 0) ? si.notes : ex.notes,
-                attachments: ex.attachments?.length ? ex.attachments : si.attachments,
-                updatedAt: sheetNewer ? si.updatedAt : ex.updatedAt,
-              });
-            } else {
-              combined.push(si);
-            }
-          }
-          for (const ex of store.issues || []) {
-            const codeKey = String(ex?.issueCode || '').toUpperCase();
-            if (codeKey && !seenCodes.has(codeKey) && !String(ex.id).startsWith('readonly_sheet_')) {
-              combined.push(ex);
-            }
-          }
-          combined.sort((a, b) => Number(b.issueNumber || 0) - Number(a.issueNumber || 0));
-          store.issues = combined;
-          store.spreadsheetId = sheetId;
-          store.spreadsheetUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
-          writeStandaloneStore(store);
-        }
+      {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
       }
+    );
+    if (!res.ok) return [];
+    const text = await res.text();
+    const fb = text.indexOf('{');
+    const lb = text.lastIndexOf('}');
+    if (fb < 0 || lb <= fb) return [];
+    const gviz = JSON.parse(text.slice(fb, lb + 1));
+    const rows = gviz?.table?.rows || [];
+    const parsedSheetIssues = [];
+    for (const r of rows) {
+      const c = (idx) => {
+        const cell = r?.c?.[idx];
+        if (!cell || cell.v === null || cell.v === undefined) return '';
+        return String(cell.f || cell.v).trim();
+      };
+      const code = c(0);
+      if (!/^CDK-\d+$/i.test(code)) continue;
+      const num = Number(code.replace(/^CDK-/i, '')) || 1001;
+      const reporterRaw = c(8);
+      const emailMatch =
+        reporterRaw.match(/<([^>]+)>/) ||
+        reporterRaw.match(/([^\s<>]+@[^\s<>]+)/);
+      const email = emailMatch ? emailMatch[1] : reporterRaw;
+      const createdAt = normalizeSheetTimestamp(c(9));
+      const updatedAt = normalizeSheetTimestamp(c(10)) || createdAt;
+      const sheetUrgency = normalizeUrgency(c(11));
+      parsedSheetIssues.push({
+        id: `readonly_sheet_${code.toUpperCase()}`,
+        issueCode: code.toUpperCase(),
+        issueNumber: num,
+        platform: c(1) === 'Mobile App' ? 'Mobile App' : 'Website',
+        status: STATUS_OPTIONS.includes(c(2)) ? c(2) : 'Open',
+        urgency: sheetUrgency,
+        description: c(3),
+        notes: parseNotesFromSheetCell(c(4)),
+        evidenceLink: c(6),
+        attachments: parseAttachmentsFromSheetCell(c(7)),
+        createdByEmail: email,
+        createdByName: reporterRaw.replace(/\s*<[^>]+>/, '').trim() || email,
+        createdAt,
+        updatedAt,
+        statusUpdatedAt: updatedAt,
+        urgencyUpdatedAt: sheetUrgency !== null ? updatedAt : '',
+      });
     }
-  } catch {}
+    return parsedSheetIssues;
+  } catch {
+    return [];
+  }
+}
+
+function mergeSheetIssuesIntoStore(store, parsedSheetIssues = [], sheetId = PUBLIC_SHEET_ID) {
+  if (!Array.isArray(parsedSheetIssues) || parsedSheetIssues.length === 0) {
+    return false;
+  }
+  const deletedIssueIds = store.deletedIssueIds || {};
+  const existingByCode = new Map();
+  for (const ex of store.issues || []) {
+    if (ex?.issueCode && !deletedIssueIds[ex.id]) {
+      existingByCode.set(ex.issueCode.toUpperCase(), ex);
+    }
+  }
+  const combined = [];
+  const seenCodes = new Set();
+  for (const si of parsedSheetIssues) {
+    seenCodes.add(si.issueCode);
+    const ex = existingByCode.get(si.issueCode);
+    if (
+      ex &&
+      (!String(ex.id).startsWith('readonly_sheet_') ||
+        String(ex.updatedAt || '') > String(si.updatedAt || ''))
+    ) {
+      const sheetNewer = String(si.updatedAt || '') > String(ex.updatedAt || '');
+      combined.push({
+        ...ex,
+        platform: sheetNewer ? si.platform : ex.platform,
+        status: sheetNewer ? si.status : ex.status,
+        urgency: sheetNewer
+          ? si.urgency
+          : normalizeUrgency(ex.urgency ?? si.urgency),
+        description: sheetNewer ? si.description : ex.description,
+        notes:
+          (si.notes?.length || 0) > (ex.notes?.length || 0)
+            ? si.notes
+            : ex.notes,
+        attachments: ex.attachments?.length ? ex.attachments : si.attachments,
+        updatedAt: sheetNewer ? si.updatedAt : ex.updatedAt,
+      });
+    } else {
+      combined.push(si);
+    }
+  }
+  for (const ex of store.issues || []) {
+    if (!ex || deletedIssueIds[ex.id]) continue;
+    const codeKey = String(ex.issueCode || '').toUpperCase();
+    if (
+      codeKey &&
+      !seenCodes.has(codeKey) &&
+      !String(ex.id).startsWith('readonly_sheet_')
+    ) {
+      combined.push(ex);
+    }
+  }
+  combined.sort((a, b) => Number(b.issueNumber || 0) - Number(a.issueNumber || 0));
+  store.issues = combined;
+  store.spreadsheetId = sheetId;
+  store.spreadsheetUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
+  return true;
+}
+
+async function fetchPublicReadOnlyTrackerBrowser() {
+  const store = readStandaloneStore();
+  const sheetId = store.spreadsheetId || PUBLIC_SHEET_ID;
+
+  // Fetch BOTH the authoritative Google Drive JSON DB (CORS-enabled, zero-auth)
+  // AND the Google Tracker Sheet in parallel so Web always matches Android 100%
+  // regardless of whether anyone is signed in.
+  const [publicDb, parsedSheetIssues] = await Promise.all([
+    fetchPublicDriveDbJsonBrowser(PUBLIC_DB_FILE_ID),
+    fetchPublicSheetIssuesBrowser(sheetId),
+  ]);
+
+  let updated = false;
+  if (publicDb) {
+    updated = applyRemoteDbSnapshotIntoStore(store, publicDb) || updated;
+  }
+  if (parsedSheetIssues.length > 0) {
+    updated =
+      mergeSheetIssuesIntoStore(
+        store,
+        parsedSheetIssues,
+        store.spreadsheetId || sheetId
+      ) || updated;
+  }
+  if (updated) {
+    writeStandaloneStore(store);
+  }
+
   return {
     ok: true,
     signedIn: false,
@@ -3775,54 +3891,53 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
   const dbFiles = await driveFindFilesBrowser(token, { name: DRIVE_DB_FILE });
   const primaryDbMeta = dbFiles[0] || null;
   const preferredParentId = primaryDbMeta?.parents?.[0] || '';
-  const rootId = preferredParentId || (await driveEnsureFolderBrowser(token, DRIVE_ROOT_FOLDER));
-  const attFolderId = await driveEnsureFolderBrowser(token, DRIVE_ATT_FOLDER, rootId);
+  const rootId =
+    preferredParentId || (await driveEnsureFolderBrowser(token, DRIVE_ROOT_FOLDER));
+  const attFolderId = await driveEnsureFolderBrowser(
+    token,
+    DRIVE_ATT_FOLDER,
+    rootId
+  );
 
   const store = readStandaloneStore();
   store.signedIn = true;
   store.user = session.user;
   store.deletedIssueIds = store.deletedIssueIds || {};
-  // Strip read-only sheet placeholders before merging authoritative Drive DB
-  store.issues = (store.issues || []).filter(
-    (i) => !String(i?.id || '').startsWith('readonly_sheet_')
-  );
 
-  for (const dbMeta of [...dbFiles].reverse()) {
+  // Always merge the authoritative public Drive JSON DB + live Google Sheet first
+  // so even legacy drive.file tokens immediately receive 100% of Android issues.
+  const [publicDb, publicSheetIssues] = await Promise.all([
+    fetchPublicDriveDbJsonBrowser(PUBLIC_DB_FILE_ID),
+    fetchPublicSheetIssuesBrowser(store.spreadsheetId || PUBLIC_SHEET_ID),
+  ]);
+  if (publicDb) {
+    applyRemoteDbSnapshotIntoStore(store, publicDb);
+  }
+
+  const candidateDbIds = [...dbFiles].reverse().map((m) => m.id);
+  if (!candidateDbIds.includes(PUBLIC_DB_FILE_ID)) {
+    candidateDbIds.push(PUBLIC_DB_FILE_ID);
+  }
+  for (const dbId of candidateDbIds) {
     const dl = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(dbMeta.id)}?alt=media`,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(dbId)}?alt=media`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (dl.status === 401) throw new GisAuthExpiredError();
     if (dl.ok) {
       const remote = await dl.json().catch(() => null);
       if (remote && typeof remote === 'object') {
-        if (remote.deletedIssueIds && typeof remote.deletedIssueIds === 'object') {
-          Object.assign(store.deletedIssueIds, remote.deletedIssueIds);
-        }
-        if (Array.isArray(remote.issues)) {
-          store.issues = mergeIssueListsConflictFree(
-            store.issues || [],
-            remote.issues,
-            store.deletedIssueIds
-          );
-        }
-        store.nextIssueNumber = Math.max(
-          Number(store.nextIssueNumber || 1001),
-          Number(remote.nextIssueNumber || 1001)
-        );
-        if (remote.spreadsheetId) store.spreadsheetId = remote.spreadsheetId;
-        if (remote.spreadsheetUrl) store.spreadsheetUrl = remote.spreadsheetUrl;
-        if (remote.latestInsights && typeof remote.latestInsights === 'object') {
-          if (
-            !store.latestInsights ||
-            String(remote.latestInsights.generatedAt || '') >=
-              String(store.latestInsights.generatedAt || '')
-          ) {
-            store.latestInsights = remote.latestInsights;
-          }
-        }
+        applyRemoteDbSnapshotIntoStore(store, remote);
       }
     }
+  }
+
+  if (publicSheetIssues.length > 0) {
+    mergeSheetIssuesIntoStore(
+      store,
+      publicSheetIssues,
+      store.spreadsheetId || PUBLIC_SHEET_ID
+    );
   }
 
   let mutatedIssue = null;
@@ -3835,23 +3950,39 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
     (acc, i) => Math.max(acc, Number(i.issueNumber || 1000)),
     1000
   );
-  store.nextIssueNumber = Math.max(Number(store.nextIssueNumber || 1001), maxNum + 1);
+  store.nextIssueNumber = Math.max(
+    Number(store.nextIssueNumber || 1001),
+    maxNum + 1
+  );
 
   // Best-effort Google Spreadsheet sync (never blocks Drive DB sync if Sheets API is disabled)
   try {
     let sheetFile = store.spreadsheetId
       ? { id: store.spreadsheetId }
-      : await driveFindFileBrowser(token, {
-          name: SHEET_TITLE,
-          mimeType: 'application/vnd.google-apps.spreadsheet',
-        });
+      : { id: PUBLIC_SHEET_ID };
+    if (!sheetFile?.id) {
+      sheetFile = await driveFindFileBrowser(token, {
+        name: SHEET_TITLE,
+        mimeType: 'application/vnd.google-apps.spreadsheet',
+      });
+    }
     if (!sheetFile?.id) {
       const cs = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify({
           properties: { title: SHEET_TITLE },
-          sheets: [{ properties: { title: SHEET_TAB, gridProperties: { frozenRowCount: 1 } } }],
+          sheets: [
+            {
+              properties: {
+                title: SHEET_TAB,
+                gridProperties: { frozenRowCount: 1 },
+              },
+            },
+          ],
         }),
       });
       if (cs.ok) {
@@ -3869,7 +4000,12 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
       for (const iss of sortedForSheet) {
         const notes = iss.notes || [];
         const allNotes = notes.length
-          ? notes.map((n) => `[${n.createdAt} - ${n.authorName || n.authorEmail}] ${n.text}`).join('\n')
+          ? notes
+              .map(
+                (n) =>
+                  `[${n.createdAt} - ${n.authorName || n.authorEmail}] ${n.text}`
+              )
+              .join('\n')
           : 'No notes yet';
         rows.push([
           iss.issueCode,
@@ -3879,7 +4015,9 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
           allNotes,
           notes.length ? notes[notes.length - 1].text : '',
           iss.evidenceLink || '',
-          (iss.attachments || []).map((a) => `${a.name} (${a.webViewLink || ''})`).join('\n') || 'None',
+          (iss.attachments || [])
+            .map((a) => `${a.name} (${a.webViewLink || ''})`)
+            .join('\n') || 'None',
           iss.createdByEmail || '',
           iss.createdAt || '',
           iss.updatedAt || '',
@@ -3894,8 +4032,15 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
         `https://sheets.googleapis.com/v4/spreadsheets/${sheetFile.id}/values/${encodeURIComponent(`${SHEET_TAB}!A1`)}?valueInputOption=RAW`,
         {
           method: 'PUT',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ range: `${SHEET_TAB}!A1`, majorDimension: 'ROWS', values: rows }),
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            range: `${SHEET_TAB}!A1`,
+            majorDimension: 'ROWS',
+            values: rows,
+          }),
         }
       );
     }
@@ -3903,7 +4048,10 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
     if (sheetErr?.isAuthExpired) throw sheetErr;
   }
 
-  // Push merged DB JSON back to Google Drive IN-PLACE so Android's drive.file ownership is preserved
+  // Push merged DB JSON back to Google Drive IN-PLACE on the shared primary DB file
+  const realIssuesForDb = (store.issues || []).filter(
+    (i) => !String(i?.id || '').startsWith('readonly_sheet_')
+  );
   const snapshotStr = JSON.stringify(
     {
       schemaVersion: 1,
@@ -3911,20 +4059,21 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
       updatedBy: session.user?.email || '',
       driveFolderId: rootId,
       attachmentsFolderId: attFolderId,
-      spreadsheetId: store.spreadsheetId || '',
-      spreadsheetUrl: store.spreadsheetUrl || '',
+      spreadsheetId: store.spreadsheetId || PUBLIC_SHEET_ID,
+      spreadsheetUrl: store.spreadsheetUrl || DEFAULT_SHEET_URL,
       nextIssueNumber: store.nextIssueNumber,
       deletedIssueIds: store.deletedIssueIds || {},
-      issues: store.issues,
+      issues: realIssuesForDb,
       ...(store.latestInsights ? { latestInsights: store.latestInsights } : {}),
     },
     null,
     2
   );
 
-  if (primaryDbMeta?.id) {
+  const targetDbId = primaryDbMeta?.id || PUBLIC_DB_FILE_ID;
+  if (targetDbId) {
     const patchRes = await fetch(
-      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(primaryDbMeta.id)}?uploadType=media`,
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(targetDbId)}?uploadType=media`,
       {
         method: 'PATCH',
         headers: {
@@ -3935,30 +4084,15 @@ async function syncBrowserDirectWithGoogleDrive(session, mutateFn = null) {
       }
     );
     if (patchRes.status === 401) throw new GisAuthExpiredError();
-  } else {
-    const b = `cdk_${Date.now()}`;
-    const meta = JSON.stringify({
-      name: DRIVE_DB_FILE,
-      mimeType: 'application/json',
-      parents: [rootId],
-    });
-    const body =
-      `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n` +
-      `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${snapshotStr}\r\n` +
-      `--${b}--`;
-    const postRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': `multipart/related; boundary=${b}`,
-      },
-      body,
-    });
-    if (postRes.status === 401) throw new GisAuthExpiredError();
   }
 
   writeStandaloneStore(store);
-  return { ok: true, issue: mutatedIssue, ...store, syncedAt: store.lastSyncedAt };
+  return {
+    ok: true,
+    issue: mutatedIssue,
+    ...store,
+    syncedAt: store.lastSyncedAt,
+  };
 }
 
 function readStandaloneStore() {
@@ -4253,11 +4387,7 @@ async function handleGisDirectApi(url, options = {}) {
 
   if (url === '/api/auth/status') {
     if (!session) return fetchPublicReadOnlyTrackerBrowser();
-    if (!isGisAccessTokenFresh(session)) {
-      return fetchPublicReadOnlyPreservingSession(session);
-    }
-    const cached = readStandaloneStore();
-    return { ok: true, ...cached, signedIn: true, user: session.user };
+    return fetchPublicReadOnlyPreservingSession(session);
   }
   if (url === '/api/auth/google-sso') {
     session = await launchBrowserGisSignIn(EMBEDDED_GOOGLE_WEB_CLIENT_ID);
@@ -5104,30 +5234,34 @@ async function syncOnAppOpenOrResume(force = false, { interactive = false } = {}
 
   try {
     state.syncing = true;
-    setSyncIndicator('syncing', 'Loading latest issues…');
+    setSyncIndicator('syncing', 'Syncing latest issues…');
     const statusData = await apiJson('/api/auth/status');
     applyServerState(statusData);
 
-    if (!statusData.signedIn) {
-      state.syncing = false;
-      setSyncIndicator(
-        'ok',
-        `Viewing Live Tickets (${state.issues.length}) • Sign in to edit`
-      );
-      return;
-    }
-
-    setSyncIndicator('syncing', 'Syncing with Google Drive…');
+    const shouldInteractiveAuth = Boolean(
+      interactive &&
+        statusData.signedIn &&
+        statusData.user?.authMethod !== 'password'
+    );
     const syncData = await apiJson('/api/sync', {
       method: 'POST',
-      body: JSON.stringify({ interactive }),
+      body: JSON.stringify({ interactive: shouldInteractiveAuth }),
     });
     state.syncing = false;
     applyServerState(syncData);
-    setSyncIndicator(
-      'ok',
-      `Synced • ${formatRelativeTime(state.lastSyncedAt || new Date().toISOString())}`
-    );
+    if (state.signedIn) {
+      setSyncIndicator(
+        'ok',
+        `Synced (${state.issues.length}) • ${formatRelativeTime(
+          state.lastSyncedAt || new Date().toISOString()
+        )}`
+      );
+    } else {
+      setSyncIndicator(
+        'ok',
+        `Synced Live Tickets (${state.issues.length}) • Sign in to edit`
+      );
+    }
   } catch (err) {
     state.syncing = false;
     if (state.signedIn) {
@@ -7013,14 +7147,38 @@ els.issuesListPane.addEventListener('click', (e) => {
   if (state.selectedIssueId !== nextId) {
     state.editingDescIssueId = null;
   }
+  const wasMobileDetailOpen = state.mobileDetailOpen;
   state.selectedIssueId = nextId;
   state.mobileDetailOpen = true;
+  if (
+    window.innerWidth <= 900 &&
+    !wasMobileDetailOpen &&
+    window.history?.pushState
+  ) {
+    try {
+      window.history.pushState({ cdkMobileDetail: true, issueId: nextId }, '');
+    } catch {}
+  }
   renderIssuesPage();
 });
 
 els.mobileBackBtn.addEventListener('click', () => {
+  state.editingDescIssueId = null;
   state.mobileDetailOpen = false;
+  if (window.history?.state?.cdkMobileDetail) {
+    try {
+      window.history.back();
+    } catch {}
+  }
   renderIssuesPage();
+});
+
+window.addEventListener('popstate', () => {
+  if (state.mobileDetailOpen) {
+    state.editingDescIssueId = null;
+    state.mobileDetailOpen = false;
+    renderIssuesPage();
+  }
 });
 
 els.lightboxCloseBtn.addEventListener('click', () => {

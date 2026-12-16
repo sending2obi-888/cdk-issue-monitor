@@ -6,17 +6,19 @@ import '../services/cdk_sync_service.dart';
 
 class SearchIssuesScreen extends StatefulWidget {
   final String? initialSelectedIssueId;
+  final VoidCallback? onDetailClosed;
 
   const SearchIssuesScreen({
     super.key,
     this.initialSelectedIssueId,
+    this.onDetailClosed,
   });
 
   @override
-  State<SearchIssuesScreen> createState() => _SearchIssuesScreenState();
+  State<SearchIssuesScreen> createState() => SearchIssuesScreenState();
 }
 
-class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
+class SearchIssuesScreenState extends State<SearchIssuesScreen> {
   final _searchCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
   final _editDescCtrl = TextEditingController();
@@ -28,8 +30,31 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
   String? _selectedIssueId;
   String? _editingDescIssueId;
   bool _mobileDetailOpen = false;
+  bool _isWideWorkspace = false;
   bool _savingNote = false;
   bool _savingDesc = false;
+
+  bool get isMobileIssueDetailOpen => !_isWideWorkspace && _mobileDetailOpen;
+
+  /// Closes the selected issue detail view on mobile/single-pane layouts and returns
+  /// to the issue list. Returns `true` if detail was open and closed, `false` if
+  /// the user is already viewing the issue list.
+  bool closeMobileIssueDetailIfOpen() {
+    final hasMatchingIssues =
+        _filteredIssues(CdkSyncService.instance.issues).isNotEmpty;
+    if (!_isWideWorkspace && _mobileDetailOpen && hasMatchingIssues) {
+      setState(() {
+        _editingDescIssueId = null;
+        _mobileDetailOpen = false;
+      });
+      widget.onDetailClosed?.call();
+      return true;
+    }
+    if (_mobileDetailOpen && !hasMatchingIssues) {
+      _mobileDetailOpen = false;
+    }
+    return false;
+  }
 
   @override
   void initState() {
@@ -427,6 +452,7 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                     : LayoutBuilder(
                         builder: (context, constraints) {
                           final isWide = constraints.maxWidth >= 860;
+                          _isWideWorkspace = isWide;
                           if (isWide) {
                             return Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -450,8 +476,7 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 TextButton.icon(
-                                  onPressed: () => setState(
-                                      () => _mobileDetailOpen = false),
+                                  onPressed: closeMobileIssueDetailIfOpen,
                                   icon: const Icon(Icons.arrow_back_rounded),
                                   label: const Text('Back to Issue List'),
                                 ),
@@ -548,13 +573,16 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                 ),
                 const SizedBox(height: 8),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      _formatIso(item.updatedAt),
-                      style: TextStyle(
-                          fontSize: 11, color: cs.onSurfaceVariant),
+                    Expanded(
+                      child: Text(
+                        _formatIso(item.updatedAt),
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 11, color: cs.onSurfaceVariant),
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     Text(
                       '${item.notes.length} notes • ${item.attachments.length} files',
                       style: TextStyle(
@@ -794,30 +822,36 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
             ),
             const Divider(height: 28),
 
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'ISSUE DESCRIPTION',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.6,
-                    color: cs.onSurfaceVariant,
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  Text(
+                    'ISSUE DESCRIPTION',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.6,
+                      color: cs.onSurfaceVariant,
+                    ),
                   ),
-                ),
-                if (_editingDescIssueId != issue.id)
-                  TextButton.icon(
-                    onPressed: () {
-                      setState(() {
-                        _editingDescIssueId = issue.id;
-                        _editDescCtrl.text = issue.description;
-                      });
-                    },
-                    icon: const Icon(Icons.edit_outlined, size: 16),
-                    label: const Text('Edit Description'),
-                  ),
-              ],
+                  if (_editingDescIssueId != issue.id)
+                    TextButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _editingDescIssueId = issue.id;
+                          _editDescCtrl.text = issue.description;
+                        });
+                      },
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('Edit Description'),
+                    ),
+                ],
+              ),
             ),
             const SizedBox(height: 8),
             if (_editingDescIssueId == issue.id)
@@ -963,13 +997,16 @@ class _SearchIssuesScreenState extends State<SearchIssuesScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              n.authorName,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700, fontSize: 12),
+                            Expanded(
+                              child: Text(
+                                n.authorName,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w700, fontSize: 12),
+                              ),
                             ),
+                            const SizedBox(width: 8),
                             Text(
                               _formatIso(n.createdAt),
                               style: TextStyle(

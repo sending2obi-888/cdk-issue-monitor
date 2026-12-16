@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:typed_data';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cdk_issue_monitor/main.dart';
@@ -329,5 +329,133 @@ void main() {
 
     await tester.tap(find.byTooltip('Close'));
     await tester.pump();
+  });
+
+  testWidgets(
+      'Android back button/gesture returns from selected issue to issue list, and prompts Exit App / Cancel on issue list',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(412, 892);
+    tester.view.devicePixelRatio = 1.0;
+
+    int exitPopCount = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform,
+            (MethodCall call) async {
+      if (call.method == 'SystemNavigator.pop') {
+        exitPopCount++;
+      }
+      return null;
+    });
+
+    final svc = CdkSyncService.instance;
+    svc.applyLocalStoreMapForTest(<String, dynamic>{
+      'signedIn': false,
+      'issues': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'iss_test_1050',
+          'issueCode': 'CDK-1050',
+          'issueNumber': 1050,
+          'platform': 'Mobile App',
+          'description': 'Mobile App push notification delay on RO approval',
+          'evidenceLink': '',
+          'status': 'Open',
+          'urgency': 4,
+          'attachments': const <dynamic>[],
+          'notes': const <dynamic>[],
+          'createdByEmail': 'sending2obi@gmail.com',
+          'createdByName': 'Obi Onyeador',
+          'createdAt': '2026-12-15T21:00:13Z',
+          'updatedAt': '2026-12-15T21:00:13Z',
+          'statusUpdatedAt': '2026-12-15T21:00:13Z',
+        },
+        <String, dynamic>{
+          'id': 'iss_test_1049',
+          'issueCode': 'CDK-1049',
+          'issueNumber': 1049,
+          'platform': 'Website',
+          'description': 'Website parts lookup timeout across rooftops',
+          'evidenceLink': '',
+          'status': 'In Progress',
+          'urgency': 3,
+          'attachments': const <dynamic>[],
+          'notes': const <dynamic>[],
+          'createdByEmail': 'sending2obi@gmail.com',
+          'createdByName': 'Obi Onyeador',
+          'createdAt': '2026-12-15T00:25:14Z',
+          'updatedAt': '2026-12-15T00:25:14Z',
+          'statusUpdatedAt': '2026-12-15T00:25:14Z',
+        },
+      ],
+    });
+
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+      svc.applyLocalStoreMapForTest(<String, dynamic>{
+        'signedIn': false,
+        'issues': const <dynamic>[],
+      });
+    });
+
+    await tester.pumpWidget(const CdkIssueMonitorApp());
+    await tester.pump();
+
+    // Both issues appear in the issue list even when signed out
+    expect(find.text('CDK-1050'), findsOneWidget);
+    expect(find.text('CDK-1049'), findsOneWidget);
+    expect(find.text('Back to Issue List'), findsNothing);
+
+    // 1. Tap an issue to open the selected issue detail view
+    await tester.tap(find.text('CDK-1050'));
+    await tester.pump();
+
+    expect(find.text('Back to Issue List'), findsOneWidget);
+    expect(find.text('CDK-1049'), findsNothing);
+
+    // 2. Trigger Android back button / back gesture while viewing the selected issue
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // Must return to the issue list without closing or showing the exit pop-up
+    expect(find.text('Back to Issue List'), findsNothing);
+    expect(find.text('CDK-1050'), findsOneWidget);
+    expect(find.text('CDK-1049'), findsOneWidget);
+    expect(find.text('Exit App?'), findsNothing);
+    expect(exitPopCount, 0);
+
+    // 3. Trigger Android back button / back gesture while looking at the issue list
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Must open Exit App / Cancel confirmation pop-up
+    expect(find.text('Exit App?'), findsOneWidget);
+    expect(find.text('Would you like to exit CDK Issue Monitor?'), findsOneWidget);
+    expect(find.byKey(const Key('exit_app_cancel_btn')), findsOneWidget);
+    expect(find.byKey(const Key('exit_app_confirm_btn')), findsOneWidget);
+
+    // 4. Tapping Cancel dismisses the pop-up and keeps the app open on the issue list
+    await tester.tap(find.byKey(const Key('exit_app_cancel_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Exit App?'), findsNothing);
+    expect(find.text('CDK-1050'), findsOneWidget);
+    expect(exitPopCount, 0);
+
+    // 5. Trigger back again on issue list and confirm Exit App
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Exit App?'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('exit_app_confirm_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(exitPopCount, 1);
   });
 }

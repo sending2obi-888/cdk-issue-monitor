@@ -46,13 +46,17 @@ class MainActivity : FlutterActivity() {
         private const val REQ_PICK_FILES = 7104
         private const val REQ_GEMINI_CONSENT = 7105
 
+        private const val DRIVE_FULL_SCOPE = "https://www.googleapis.com/auth/drive"
+        private const val SPREADSHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
         private const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         private const val GEMINI_RETRIEVER_SCOPE =
             "https://www.googleapis.com/auth/generative-language.retriever"
         private const val CLOUD_PLATFORM_SCOPE =
             "https://www.googleapis.com/auth/cloud-platform"
 
-        private const val DRIVE_OAUTH_SCOPES =
+        private const val FULL_SYNC_OAUTH_SCOPES =
+            "oauth2:$DRIVE_FULL_SCOPE $SPREADSHEETS_SCOPE $DRIVE_FILE_SCOPE https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+        private const val LEGACY_DRIVE_OAUTH_SCOPES =
             "oauth2:$DRIVE_FILE_SCOPE https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
         private const val GEMINI_OAUTH_SCOPES =
             "oauth2:$GEMINI_RETRIEVER_SCOPE $CLOUD_PLATFORM_SCOPE"
@@ -62,6 +66,7 @@ class MainActivity : FlutterActivity() {
     private var pendingGeminiPermResult: MethodChannel.Result? = null
     private var pendingPickFilesResult: MethodChannel.Result? = null
     private var pendingEmail: String = ""
+    private var pendingPreservePasswordSession: Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -86,6 +91,26 @@ class MainActivity : FlutterActivity() {
                     "restoreGoogleSession" -> {
                         val invalidateToken = call.argument<String>("invalidateToken")
                         restoreSavedSession(invalidateToken, result)
+                    }
+                    "getSilentBackgroundSyncToken" -> {
+                        val invalidateToken = call.argument<String>("invalidateToken")
+                        mintSilentBackgroundSyncToken(invalidateToken, result)
+                    }
+                    "requestSheetsSyncScope" -> {
+                        val emailArg = call.argument<String>("email")?.trim().orEmpty()
+                        val targetEmail = emailArg.ifEmpty { findPreferredDeviceGoogleEmail() }
+                        if (targetEmail.isEmpty()) {
+                            result.success(mapOf("accessToken" to "", "granted" to false))
+                        } else {
+                            mintDriveTokenForAccount(
+                                email = targetEmail,
+                                invalidateToken = call.argument<String>("invalidateToken"),
+                                allowInteractiveConsent = true,
+                                keepSignedInOnFailure = isMarkedSignedIn(),
+                                preservePasswordSession = getSavedAuthMethod() == "password",
+                                callback = result
+                            )
+                        }
                     }
                     "requestGeminiPermission" -> {
                         val emailArg = call.argument<String>("email")?.trim().orEmpty()
@@ -153,6 +178,8 @@ class MainActivity : FlutterActivity() {
             .requestEmail()
             .requestProfile()
             .requestScopes(
+                Scope(DRIVE_FULL_SCOPE),
+                Scope(SPREADSHEETS_SCOPE),
                 Scope(DRIVE_FILE_SCOPE),
                 Scope(GEMINI_RETRIEVER_SCOPE),
                 Scope(CLOUD_PLATFORM_SCOPE)
@@ -308,6 +335,87 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun findPreferredDeviceGoogleEmail(): String {
+        val saved = getSavedEmail()
+        if (saved.isNotEmpty() && hasDeviceGoogleAccount(saved)) {
+            return saved
+        }
+        return try {
+            val accounts = AccountManager.get(this).getAccountsByType("com.google")
+            val primaryOwner = accounts.firstOrNull {
+                it.name.equals("sending2obi@gmail.com", ignoreCase = true)
+            }
+            if (primaryOwner != null) return primaryOwner.name.trim()
+            val lastGso = GoogleSignIn.getLastSignedInAccount(this)?.email?.trim() ?: ""
+            if (lastGso.isNotEmpty() && accounts.any { it.name.equals(lastGso, ignoreCase = true) }) {
+                return lastGso
+            }
+            accounts.firstOrNull()?.name?.trim() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Silently mints an already-authorized Google OAuth token in the background
+     * WITHOUT modifying KEY_SIGNED_IN or showing any UI prompt, so background
+     * multi-device issue syncing works regardless of whether the user has logged in.
+     */
+    private fun mintSilentBackgroundSyncToken(
+        invalidateToken: String?,
+        callback: MethodChannel.Result
+    ) {
+        val targetEmail = findPreferredDeviceGoogleEmail()
+        if (targetEmail.isEmpty()) {
+            callback.success(mapOf("accessToken" to "", "hasFullSheetsScope" to false))
+            return
+        }
+        Thread {
+            try {
+                if (!invalidateToken.isNullOrBlank()) {
+                    try {
+                        GoogleAuthUtil.clearToken(applicationContext, invalidateToken)
+                    } catch (_: Exception) {
+                    }
+                }
+                val account = Account(targetEmail, "com.google")
+                var token = ""
+                var fullScope = false
+                try {
+                    token = GoogleAuthUtil.getToken(
+                        applicationContext,
+                        account,
+                        FULL_SYNC_OAUTH_SCOPES
+                    )
+                    fullScope = token.isNotEmpty()
+                } catch (_: Exception) {
+                    try {
+                        token = GoogleAuthUtil.getToken(
+                            applicationContext,
+                            account,
+                            LEGACY_DRIVE_OAUTH_SCOPES
+                        )
+                    } catch (_: Exception) {
+                        token = ""
+                    }
+                }
+                runOnUiThread {
+                    callback.success(
+                        mapOf(
+                            "accessToken" to token,
+                            "email" to targetEmail,
+                            "hasFullSheetsScope" to fullScope
+                        )
+                    )
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    callback.success(mapOf("accessToken" to "", "hasFullSheetsScope" to false))
+                }
+            }
+        }.start()
+    }
+
     private fun restoreSavedSession(invalidateToken: String?, result: MethodChannel.Result) {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val explicitlySignedOut = prefs.contains(KEY_SIGNED_IN) && !prefs.getBoolean(KEY_SIGNED_IN, false)
@@ -322,9 +430,9 @@ class MainActivity : FlutterActivity() {
         val savedDisplayName = getSavedDisplayName()
 
         if (authMethod == "password" && savedUsername.isNotEmpty()) {
-            val associatedEmail = getSavedEmail()
+            val associatedEmail = findPreferredDeviceGoogleEmail().ifEmpty { getSavedEmail() }
             if (associatedEmail.isNotEmpty() && hasDeviceGoogleAccount(associatedEmail)) {
-                // Device also has the associated Google account — try silent background Drive token minting
+                // Device also has an attached Google account — try silent background Drive/Sheets token minting
                 mintDriveTokenForAccount(
                     email = associatedEmail,
                     invalidateToken = invalidateToken,
@@ -341,7 +449,7 @@ class MainActivity : FlutterActivity() {
                     "authMethod" to "password",
                     "username" to savedUsername,
                     "role" to savedRole.ifEmpty { "Admin" },
-                    "email" to associatedEmail,
+                    "email" to getSavedEmail(),
                     "displayName" to savedDisplayName.ifEmpty { savedUsername },
                     "accessToken" to "",
                     "geminiGranted" to isGeminiMarkedGranted()
@@ -377,6 +485,7 @@ class MainActivity : FlutterActivity() {
     ) {
         val cleanEmail = email.trim()
         pendingEmail = cleanEmail
+        pendingPreservePasswordSession = preservePasswordSession
         val effectiveAuthMethod = if (preservePasswordSession) "password" else "google"
 
         Thread {
@@ -388,11 +497,25 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 val account = Account(cleanEmail, "com.google")
-                val driveToken = GoogleAuthUtil.getToken(
-                    applicationContext,
-                    account,
-                    DRIVE_OAUTH_SCOPES
-                )
+                var hasFullSheetsScope = true
+                val driveToken = try {
+                    GoogleAuthUtil.getToken(
+                        applicationContext,
+                        account,
+                        FULL_SYNC_OAUTH_SCOPES
+                    )
+                } catch (fullScopeRecoverable: UserRecoverableAuthException) {
+                    if (allowInteractiveConsent) {
+                        throw fullScopeRecoverable
+                    }
+                    // Silent background restore: fall back to previously granted drive.file scope without interrupting user
+                    hasFullSheetsScope = false
+                    GoogleAuthUtil.getToken(
+                        applicationContext,
+                        account,
+                        LEGACY_DRIVE_OAUTH_SCOPES
+                    )
+                }
                 if (!preservePasswordSession) {
                     saveSignedInAccount(cleanEmail)
                 }
@@ -422,6 +545,8 @@ class MainActivity : FlutterActivity() {
                             "username" to if (preservePasswordSession) savedUsername else "",
                             "role" to if (preservePasswordSession) savedRole.ifEmpty { "Admin" } else "",
                             "tokenRefreshed" to true,
+                            "hasFullSheetsScope" to hasFullSheetsScope,
+                            "needsSheetsScopeUpgrade" to !hasFullSheetsScope,
                             "email" to cleanEmail,
                             "displayName" to savedDisplayName,
                             "accessToken" to driveToken,
@@ -671,10 +796,12 @@ class MainActivity : FlutterActivity() {
                     email = pendingEmail,
                     invalidateToken = null,
                     allowInteractiveConsent = false,
+                    keepSignedInOnFailure = isMarkedSignedIn(),
+                    preservePasswordSession = pendingPreservePasswordSession,
                     callback = res
                 )
             } else {
-                res.success(mapOf("signedIn" to false, "canceled" to true))
+                res.success(mapOf("signedIn" to isMarkedSignedIn(), "canceled" to true))
             }
             return
         }

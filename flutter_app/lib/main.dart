@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'screens/gemini_insights_screen.dart';
@@ -68,9 +69,12 @@ class _HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
+  final GlobalKey<SearchIssuesScreenState> _searchScreenKey =
+      GlobalKey<SearchIssuesScreenState>();
   int _selectedIndex = 1; // Opens directly to Search & View Issues so past tickets appear immediately
   String? _jumpToIssueId;
   bool _permissionDialogOpen = false;
+  bool _exitDialogOpen = false;
 
   @override
   void initState() {
@@ -221,6 +225,71 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _handleRootBackNavigation() async {
+    if (!mounted) return;
+    if (_selectedIndex == 1) {
+      final closedIssueDetail =
+          _searchScreenKey.currentState?.closeMobileIssueDetailIfOpen() ??
+              false;
+      if (closedIssueDetail) {
+        _jumpToIssueId = null;
+        return;
+      }
+      await _showExitAppConfirmationDialog();
+      return;
+    }
+
+    // Return from Report Issue or Gemini Insights tab back to the Issue List
+    setState(() {
+      _jumpToIssueId = null;
+      _selectedIndex = 1;
+    });
+  }
+
+  Future<void> _showExitAppConfirmationDialog() async {
+    if (!mounted || _exitDialogOpen) return;
+    _exitDialogOpen = true;
+    try {
+      final shouldExit = await showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.exit_to_app_rounded, size: 22),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Exit App?',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          content: const Text(
+            'Would you like to exit CDK Issue Monitor?',
+          ),
+          actions: [
+            OutlinedButton(
+              key: const Key('exit_app_cancel_btn'),
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const Key('exit_app_confirm_btn'),
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: const Text('Exit App'),
+            ),
+          ],
+        ),
+      );
+      if (shouldExit == true) {
+        await SystemNavigator.pop();
+      }
+    } finally {
+      _exitDialogOpen = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -232,10 +301,16 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
         final isWide = screenWidth >= 820;
         final isCompactPhone = screenWidth < 560;
 
-        return Scaffold(
-          appBar: AppBar(
-            automaticallyImplyLeading: false,
-            backgroundColor: Colors.white,
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (bool didPop, Object? result) {
+            if (didPop) return;
+            _handleRootBackNavigation();
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              automaticallyImplyLeading: false,
+              backgroundColor: Colors.white,
             surfaceTintColor: Colors.transparent,
             titleSpacing: 0,
             title: Padding(
@@ -621,7 +696,11 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                       )
                     : _selectedIndex == 1
                         ? SearchIssuesScreen(
+                            key: _searchScreenKey,
                             initialSelectedIssueId: _jumpToIssueId,
+                            onDetailClosed: () {
+                              _jumpToIssueId = null;
+                            },
                           )
                         : GeminiInsightsScreen(
                             onJumpToIssue: (issueId) {
@@ -661,6 +740,7 @@ class _HomeShellState extends State<_HomeShell> with WidgetsBindingObserver {
                     ),
                   ],
                 ),
+          ),
         );
       },
     );

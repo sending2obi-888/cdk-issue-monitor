@@ -95,6 +95,7 @@ class CdkSyncService extends ChangeNotifier {
   DateTime? _geminiTokenMintedAt;
   bool _geminiPermissionGranted = false;
   bool _geminiPromptShownThisSession = false;
+  bool _sheetsScopeUpgradePromptedThisSession = false;
   String _refreshToken = '';
   String _driveRootFolderId = '';
   String _driveAttFolderId = '';
@@ -856,34 +857,52 @@ class CdkSyncService extends ChangeNotifier {
     return out;
   }
 
-  /// Fetches live past tickets without requiring Google Sign-In so brand-new devices
-  /// and signed-out sessions immediately display the full shared issue history.
+  Future<String> _fetchSilentBackgroundSyncToken({String? invalidateToken}) async {
+    if (kIsWeb) return '';
+    try {
+      final res = await _nativeChannel.invokeMapMethod<String, dynamic>(
+        'getSilentBackgroundSyncToken',
+        <String, dynamic>{'invalidateToken': invalidateToken},
+      );
+      return (res?['accessToken'] ?? '').toString().trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Fetches and merges live tickets from BOTH the authoritative Drive JSON database
+  /// (`drive.usercontent.google.com`, CORS-enabled) AND the Google Tracker Sheet (`gviz/tq`)
+  /// without requiring any login, so signed-out and signed-in sessions on Android and Web
+  /// always display 100% of issues.
   Future<bool> _syncPublicReadOnlyFeed() async {
-    // 1. On native Android/desktop, try direct read-only download of cdk_issue_monitor_db.json
-    if (!kIsWeb) {
+    bool pulledAny = false;
+    final targetDbId =
+        _driveDbFileId.isNotEmpty ? _driveDbFileId : publicReadDbFileId;
+    final cb = DateTime.now().millisecondsSinceEpoch;
+
+    // 1. Direct zero-auth download of cdk_issue_monitor_db.json (CORS-enabled on Web & Native)
+    final candidateUrls = <String>[
+      'https://drive.usercontent.google.com/download?id=$targetDbId&export=download&cb=$cb',
+      if (!kIsWeb)
+        'https://drive.google.com/uc?export=download&id=$targetDbId',
+    ];
+    for (final rawUrl in candidateUrls) {
       try {
-        final targetDbId =
-            _driveDbFileId.isNotEmpty ? _driveDbFileId : publicReadDbFileId;
         final res = await http
-            .get(
-              Uri.parse(
-                  'https://drive.google.com/uc?export=download&id=$targetDbId'),
-            )
+            .get(Uri.parse(rawUrl))
             .timeout(const Duration(seconds: 15));
         if (res.statusCode == 200 && res.body.trimLeft().startsWith('{')) {
           final parsed = jsonDecode(res.body) as Map<String, dynamic>;
           if (parsed['issues'] is List) {
             _mergeRemoteSnapshotIntoLocal(parsed);
-            _lastSyncedAt = DateTime.now();
-            _lastError = null;
-            await _saveAndroidLocalStore();
-            return true;
+            pulledAny = true;
+            break;
           }
         }
       } catch (_) {}
     }
 
-    // 2. Universal CORS-safe fallback via Google Visualization JSON endpoint on the Tracker Sheet
+    // 2. Also merge live Google Sheet via Google Visualization JSON endpoint so neither source ever lags
     try {
       final sheetId =
           _spreadsheetId.isNotEmpty ? _spreadsheetId : publicReadSheetId;
@@ -960,7 +979,9 @@ class CdkSyncService extends ChangeNotifier {
             for (final si in sheetIssues) {
               seen.add(si.issueCode);
               final ex = existingByCode[si.issueCode];
-              if (ex != null && !ex.id.startsWith('readonly_sheet_')) {
+              if (ex != null &&
+                  (!ex.id.startsWith('readonly_sheet_') ||
+                      ex.updatedAt.compareTo(si.updatedAt) > 0)) {
                 final newer = si.updatedAt.compareTo(ex.updatedAt) > 0;
                 combined.add(
                   ex.copyWith(
@@ -968,7 +989,7 @@ class CdkSyncService extends ChangeNotifier {
                     status: newer ? si.status : ex.status,
                     urgency: newer ? si.urgency : (ex.urgency ?? si.urgency),
                     description: newer ? si.description : ex.description,
-                    notes: si.notes.length >= ex.notes.length
+                    notes: si.notes.length > ex.notes.length
                         ? si.notes
                         : ex.notes,
                     attachments: ex.attachments.isNotEmpty
@@ -987,27 +1008,36 @@ class CdkSyncService extends ChangeNotifier {
                 combined.add(ex);
               }
             }
+            combined.removeWhere((issue) {
+              final delAt = _deletedIssueIds[issue.id];
+              return delAt != null && delAt.compareTo(issue.updatedAt) >= 0;
+            });
             combined.sort((a, b) => b.issueNumber.compareTo(a.issueNumber));
             _issues = combined;
             _spreadsheetId = sheetId;
             _spreadsheetUrl =
                 'https://docs.google.com/spreadsheets/d/$sheetId/edit';
-            _lastSyncedAt = DateTime.now();
-            _lastError = null;
-            await _saveAndroidLocalStore();
-            return true;
+            pulledAny = true;
           }
         }
       }
     } catch (_) {}
+
+    if (pulledAny) {
+      _lastSyncedAt = DateTime.now();
+      _lastError = null;
+      await _saveAndroidLocalStore();
+      return true;
+    }
     return _issues.isNotEmpty;
   }
 
   /// Automatically pulls, merges conflict-free, and pushes `cdk_issue_monitor_db.json`
-  /// + updates `CDK Website & Mobile App Issue Tracker` Google Sheet across all devices!
+  /// + updates `CDK Website & Mobile App Issue Tracker` Google Sheet across all devices
+  /// regardless of whether or not a person has logged in.
   Future<bool> syncOnAppOpen({bool pushAfterMerge = true}) async {
     if (_activeSyncFuture != null) {
-      if (pushAfterMerge && _signedIn) _pendingFollowUpSync = true;
+      if (pushAfterMerge) _pendingFollowUpSync = true;
       return _activeSyncFuture!;
     }
 
@@ -1018,34 +1048,50 @@ class CdkSyncService extends ChangeNotifier {
 
     try {
       bool ok = false;
-      if (!kIsWeb && (_accessToken.isNotEmpty || _signedIn)) {
-        if (_isAccessTokenStale) {
+      if (!kIsWeb) {
+        // Always pull both public Drive JSON DB and Google Sheet first so signed-out
+        // and signed-in devices immediately reflect all 50+ shared issues.
+        final publicOk = await _syncPublicReadOnlyFeed();
+
+        if (_signedIn && _isAccessTokenStale) {
           await _ensureFreshDriveAccessToken(
             forceInvalidate: _accessToken.isNotEmpty,
           );
         }
-        if (_accessToken.isNotEmpty) {
-          ok = await _syncDirectWithGoogleDriveAndSheets(
-            pushAfterMerge: pushAfterMerge,
-            allowRetryOn401: true,
+
+        String syncToken = _accessToken;
+        if (syncToken.isEmpty) {
+          // Even when logged out or signed in with Username & Password, check if an
+          // already-authorized Google account on the device can push/sync silently.
+          syncToken = await _fetchSilentBackgroundSyncToken();
+        }
+
+        if (syncToken.isNotEmpty) {
+          final hasLocalRealIssues =
+              _issues.any((i) => !i.id.startsWith('readonly_sheet_'));
+          final directOk = await _syncDirectWithGoogleDriveAndSheets(
+            pushAfterMerge: pushAfterMerge || hasLocalRealIssues,
+            allowRetryOn401: _signedIn,
+            tokenOverride: syncToken,
           );
+          ok = directOk || publicOk;
         } else if (apiBaseUrl.isNotEmpty) {
-          ok = await _syncViaBackendServer();
+          final backendOk = await _syncViaBackendServer();
+          ok = backendOk || publicOk;
         } else {
-          // Device may be temporarily offline; pull read-only feed if reachable while keeping _signedIn = true
-          ok = await _syncPublicReadOnlyFeed();
-        }
-      } else if (kIsWeb || apiBaseUrl.isNotEmpty) {
-        try {
-          ok = await _syncViaBackendServer();
-        } catch (_) {
-          ok = false;
-        }
-        if (!ok || _issues.isEmpty) {
-          ok = await _syncPublicReadOnlyFeed();
+          ok = publicOk;
         }
       } else {
-        ok = await _syncPublicReadOnlyFeed();
+        bool backendOk = false;
+        if (apiBaseUrl.isNotEmpty) {
+          try {
+            backendOk = await _syncViaBackendServer();
+          } catch (_) {
+            backendOk = false;
+          }
+        }
+        final publicOk = await _syncPublicReadOnlyFeed();
+        ok = backendOk || publicOk;
       }
       completer.complete(ok);
       return ok;
@@ -1057,7 +1103,7 @@ class CdkSyncService extends ChangeNotifier {
       _isSyncing = false;
       _activeSyncFuture = null;
       notifyListeners();
-      if (_pendingFollowUpSync && _signedIn) {
+      if (_pendingFollowUpSync) {
         _pendingFollowUpSync = false;
         syncOnAppOpen(pushAfterMerge: true);
       }
@@ -1071,18 +1117,17 @@ class CdkSyncService extends ChangeNotifier {
     if (statusRes.statusCode != 200) return false;
     final statusData = jsonDecode(statusRes.body) as Map<String, dynamic>;
     _applyBackendPayload(statusData);
-    if (_signedIn) {
-      final syncRes = await http
-          .post(
-            Uri.parse('$apiBaseUrl/api/sync'),
-            headers: _jsonHeaders(),
-            body: '{}',
-          )
-          .timeout(const Duration(seconds: 25));
-      if (syncRes.statusCode == 200) {
-        _applyBackendPayload(jsonDecode(syncRes.body) as Map<String, dynamic>);
-        await _saveAndroidLocalStore();
-      }
+    // Sync regardless of whether the user has signed in
+    final syncRes = await http
+        .post(
+          Uri.parse('$apiBaseUrl/api/sync'),
+          headers: _jsonHeaders(),
+          body: '{}',
+        )
+        .timeout(const Duration(seconds: 25));
+    if (syncRes.statusCode == 200) {
+      _applyBackendPayload(jsonDecode(syncRes.body) as Map<String, dynamic>);
+      await _saveAndroidLocalStore();
     }
     _lastError = null;
     return true;
@@ -1098,6 +1143,13 @@ class CdkSyncService extends ChangeNotifier {
     }
     if (_accessToken.isEmpty) {
       await _ensureFreshDriveAccessToken(forceInvalidate: false);
+    }
+    if (_accessToken.isEmpty) {
+      final silentTok = await _fetchSilentBackgroundSyncToken();
+      if (silentTok.isNotEmpty) {
+        _accessToken = silentTok;
+        _accessTokenMintedAt = DateTime.now();
+      }
     }
     if (_accessToken.isEmpty) {
       throw Exception(
@@ -1124,25 +1176,33 @@ class CdkSyncService extends ChangeNotifier {
   Future<bool> _syncDirectWithGoogleDriveAndSheets({
     required bool pushAfterMerge,
     required bool allowRetryOn401,
+    String? tokenOverride,
   }) async {
+    final activeToken =
+        (tokenOverride != null && tokenOverride.isNotEmpty)
+            ? tokenOverride
+            : _accessToken;
+    if (activeToken.isEmpty) return false;
     try {
-      final folders = await _ensureDriveFolders(_accessToken);
+      final folders = await _ensureDriveFolders(activeToken);
       _driveRootFolderId = folders.$1;
       _driveAttFolderId = folders.$2;
 
-      final pulled = await _pullDbJsonFromDrive(_accessToken, _driveRootFolderId);
+      final pulled =
+          await _pullDbJsonFromDrive(activeToken, _driveRootFolderId);
       if (pulled.$1.isNotEmpty) _driveDbFileId = pulled.$1;
       if (pulled.$2 != null) {
         _mergeRemoteSnapshotIntoLocal(pulled.$2!);
       }
 
       if (pushAfterMerge || _spreadsheetId.isEmpty || pulled.$2 == null) {
-        await _ensureAndWriteGoogleSheet(_accessToken, _driveRootFolderId);
+        await _ensureAndWriteGoogleSheet(activeToken, _driveRootFolderId);
         final snapshot = _exportLocalSnapshot();
         _driveDbFileId = await _pushDbJsonToDrive(
-          token: _accessToken,
+          token: activeToken,
           rootFolderId: _driveRootFolderId,
-          existingFileId: _driveDbFileId,
+          existingFileId:
+              _driveDbFileId.isNotEmpty ? _driveDbFileId : publicReadDbFileId,
           snapshot: snapshot,
         );
       }
@@ -1159,6 +1219,18 @@ class CdkSyncService extends ChangeNotifier {
           return _syncDirectWithGoogleDriveAndSheets(
             pushAfterMerge: pushAfterMerge,
             allowRetryOn401: false,
+            tokenOverride: _accessToken,
+          );
+        }
+      } else if (tokenOverride != null && tokenOverride.isNotEmpty) {
+        final refreshedSilent = await _fetchSilentBackgroundSyncToken(
+          invalidateToken: tokenOverride,
+        );
+        if (refreshedSilent.isNotEmpty) {
+          return _syncDirectWithGoogleDriveAndSheets(
+            pushAfterMerge: pushAfterMerge,
+            allowRetryOn401: false,
+            tokenOverride: refreshedSilent,
           );
         }
       }
@@ -1260,8 +1332,9 @@ class CdkSyncService extends ChangeNotifier {
           parentId: rootFolderId,
         )) ??
         (await _findDriveFile(token, name: driveDbFileName));
-    if (found == null) return ('', null);
-    final fid = (found['id'] ?? '').toString();
+    final fid = found != null
+        ? (found['id'] ?? '').toString()
+        : (_driveDbFileId.isNotEmpty ? _driveDbFileId : publicReadDbFileId);
     if (fid.isEmpty) return ('', null);
 
     final res = await http
@@ -1401,10 +1474,32 @@ class CdkSyncService extends ChangeNotifier {
     );
   }
 
+  Future<String> _tryUpgradeSheetsScopeOn403(String currentToken) async {
+    if (kIsWeb || _sheetsScopeUpgradePromptedThisSession) return '';
+    _sheetsScopeUpgradePromptedThisSession = true;
+    try {
+      final res = await _nativeChannel.invokeMapMethod<String, dynamic>(
+        'requestSheetsSyncScope',
+        <String, dynamic>{
+          'email': _userEmail,
+          'invalidateToken': currentToken,
+        },
+      );
+      final tok = (res?['accessToken'] ?? '').toString().trim();
+      if (tok.isNotEmpty) {
+        _accessToken = tok;
+        _accessTokenMintedAt = DateTime.now();
+        return tok;
+      }
+    } catch (_) {}
+    return '';
+  }
+
   Future<void> _ensureAndWriteGoogleSheet(
     String token,
-    String rootFolderId,
-  ) async {
+    String rootFolderId, {
+    bool allowScopeUpgrade = true,
+  }) async {
     final headers = <String, String>{
       'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
@@ -1440,6 +1535,17 @@ class CdkSyncService extends ChangeNotifier {
           )
           .timeout(const Duration(seconds: 20));
       if (createRes.statusCode == 401) throw const _DriveAuthExpiredException();
+      if (createRes.statusCode == 403 && allowScopeUpgrade) {
+        final upgraded = await _tryUpgradeSheetsScopeOn403(token);
+        if (upgraded.isNotEmpty) {
+          return _ensureAndWriteGoogleSheet(
+            upgraded,
+            rootFolderId,
+            allowScopeUpgrade: false,
+          );
+        }
+        return;
+      }
       if (createRes.statusCode == 200) {
         final created = jsonDecode(createRes.body) as Map<String, dynamic>;
         _spreadsheetId = (created['spreadsheetId'] ?? '').toString();
@@ -1471,6 +1577,17 @@ class CdkSyncService extends ChangeNotifier {
         )
         .timeout(const Duration(seconds: 12));
     if (metaRes.statusCode == 401) throw const _DriveAuthExpiredException();
+    if (metaRes.statusCode == 403 && allowScopeUpgrade) {
+      final upgraded = await _tryUpgradeSheetsScopeOn403(token);
+      if (upgraded.isNotEmpty) {
+        return _ensureAndWriteGoogleSheet(
+          upgraded,
+          rootFolderId,
+          allowScopeUpgrade: false,
+        );
+      }
+      return;
+    }
     if (metaRes.statusCode == 200) {
       try {
         final sheets = (jsonDecode(metaRes.body)['sheets'] as List?) ?? const [];
@@ -1544,6 +1661,17 @@ class CdkSyncService extends ChangeNotifier {
         )
         .timeout(const Duration(seconds: 15));
     if (clearRes.statusCode == 401) throw const _DriveAuthExpiredException();
+    if (clearRes.statusCode == 403 && allowScopeUpgrade) {
+      final upgraded = await _tryUpgradeSheetsScopeOn403(token);
+      if (upgraded.isNotEmpty) {
+        return _ensureAndWriteGoogleSheet(
+          upgraded,
+          rootFolderId,
+          allowScopeUpgrade: false,
+        );
+      }
+      return;
+    }
 
     final putRes = await http
         .put(
